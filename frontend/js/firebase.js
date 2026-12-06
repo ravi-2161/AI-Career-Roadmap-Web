@@ -29,11 +29,22 @@ if (isFirebaseConfigured) {
         persistence: authSdk.indexedDBLocalPersistence
       })
       : authSdk.getAuth(app);
-    db = firestoreSdk.getFirestore(app);
+    db = firebaseConfig.firestoreDatabaseId
+      ? firestoreSdk.getFirestore(app, firebaseConfig.firestoreDatabaseId)
+      : firestoreSdk.getFirestore(app);
     storage = storageSdk.getStorage(app);
     if (!isNativePlatform) {
       await authSdk.setPersistence(auth, authSdk.browserLocalPersistence);
     }
+    void (async function testConnection() {
+      try {
+        await firestoreSdk.getDocFromServer(firestoreSdk.doc(db, "test", "connection"));
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("the client is offline")) {
+          console.error("Please check your Firebase configuration.");
+        }
+      }
+    })();
   } catch (error) {
     firebaseInitializationError = error;
     console.error("Firebase could not be initialized:", error);

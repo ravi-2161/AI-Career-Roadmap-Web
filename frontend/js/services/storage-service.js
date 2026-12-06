@@ -1,10 +1,21 @@
-import { storage, storageSdk } from "../firebase.js";
+import { auth, storage, storageSdk } from "../firebase.js";
+import { API_BASE_URL } from "../config.js";
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
 
 export async function downloadPrivateResume(resume) {
+  if (auth?.currentUser && API_BASE_URL && resume?.id) {
+    const token = await auth.currentUser.getIdToken();
+    const response = await fetch(
+      `${API_BASE_URL}/api/v1/resumes/${encodeURIComponent(resume.id)}`,
+      { headers: { Authorization: `Bearer ${token}` } }
+    );
+    if (response.ok) {
+      return response.blob();
+    }
+  }
   if (!storage || !storageSdk) {
-    throw new Error("Firebase Storage is not configured or available.");
+    throw new Error("Resume storage is not available.");
   }
   if (!resume.storagePath || !resume.storagePath.startsWith(`users/${resume.ownerUid}/documents/`)) {
     throw new Error("This resume does not have a valid private storage path.");

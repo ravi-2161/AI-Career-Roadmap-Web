@@ -1,5 +1,8 @@
 {
   "name": "CareerOS — Career Roadmap",
   "description": "Personalized career guidance and placement preparation for students and campus teams.",
-  "requestFramePermissions": []
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

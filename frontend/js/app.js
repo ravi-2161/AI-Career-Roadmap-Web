@@ -2260,7 +2260,8 @@ function firebaseMessage(error) {
     "auth/wrong-password": "The email or password was not accepted.",
     "auth/popup-closed-by-user": "The Google sign-in window was closed before completing.",
     "auth/popup-blocked": "Your browser blocked the Google sign-in window. Allow popups and try again.",
-    "auth/operation-not-allowed": "This sign-in method is not enabled in Firebase Authentication."
+    "auth/operation-not-allowed": "This sign-in method is not enabled in Firebase Authentication.",
+    "auth/unauthorized-domain": `This domain (${window.location.hostname}) is not authorized in Firebase Authentication. Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains.`
   };
   return messages[error?.code] || error?.message || "The request could not be completed.";
 }

@@ -1,5 +1,6 @@
 const express = require("express");
 const path = require("path");
+const apiRouter = require("./server/api-router");
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -18,9 +19,11 @@ app.get("/api/v1/health", (_req, res) => {
   res.json({ status: "ok", service: APP_NAME });
 });
 
+app.use("/api/v1", apiRouter);
+
 app.use("/api", (_req, res) => {
-  res.status(501).json({
-    detail: "This API endpoint is not yet migrated to the Node.js runtime."
+  res.status(404).json({
+    detail: "API endpoint not found."
   });
 });
 

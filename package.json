@@ -4,15 +4,20 @@
   "version": "0.1.0",
   "description": "Capacitor tooling for the vanilla JavaScript web application",
   "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node --check server.js",
+    "lint": "node --check server.js && node --check frontend/js/config.js && node --check frontend/js/app.js",
     "android:add": "cap add android",
     "android:sync": "cap sync android",
     "android:open": "cap open android"
   },
   "dependencies": {
-    "@capacitor/app": "^7.0.0",
     "@capacitor-firebase/authentication": "^7.5.0",
     "@capacitor/android": "^7.0.0",
-    "@capacitor/core": "^7.0.0"
+    "@capacitor/app": "^7.0.0",
+    "@capacitor/core": "^7.0.0",
+    "express": "^5.3.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.0.0"

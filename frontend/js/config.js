@@ -28,10 +28,9 @@ function validateApiOrigin(value, settingName) {
 function getWebApiBaseUrl() {
   const configuredOrigin = validateApiOrigin(WEB_API_BASE_URL, "WEB_API_BASE_URL");
   if (configuredOrigin) return configuredOrigin;
-  const hostname = globalThis.location?.hostname;
-  return hostname === "localhost" || hostname === "127.0.0.1"
-    ? LOCAL_API_BASE_URL
-    : "";
+  const origin = globalThis.location?.origin;
+  if (origin && origin !== "null") return origin;
+  return LOCAL_API_BASE_URL;
 }
 
 export const API_BASE_URL = IS_ANDROID_APP

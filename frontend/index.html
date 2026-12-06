@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f5f7fb">
+    <meta name="description" content="Personalized career guidance and placement preparation for students and campus teams.">
+    <title>CareerOS — Career Roadmap</title>
+    <link rel="stylesheet" href="./css/styles.css">
+    <script type="importmap">
+      {
+        "imports": {
+          "@capacitor/app": "https://esm.sh/@capacitor/app@7.1.2?external=@capacitor/core",
+          "@capacitor/core": "https://esm.sh/@capacitor/core@7.6.11",
+          "@capacitor-firebase/authentication": "https://esm.sh/@capacitor-firebase/authentication@7.5.0?external=@capacitor/core"
+        }
+      }
+    </script>
+    <script type="module" src="./js/app.js"></script>
+  </head>
+  <body>
+    <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+      <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+      <symbol id="i-spark" viewBox="0 0 24 24"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/><path d="m19 16 .8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8L19 16Z"/></symbol>
+      <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 19V5m0 14h17"/><path d="m7 15 4-4 3 2 6-7"/></symbol>
+      <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><path d="M8.5 16.5c2-3 5-2 5-5s-3-3-3-5"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z"/><path d="M4 17.5A2.5 2.5 0 0 1 6.5 15H20M8 7h8"/></symbol>
+      <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 8-4 4 4 4m8-8 4 4-4 4m-3-11-2 14"/></symbol>
+      <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8m-8 4h8"/></symbol>
+      <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0m-7 7v5m-4 0h8"/></symbol>
+      <symbol id="i-brief" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="14" rx="2"/><path d="M8 7V4h8v3m-13 6h18m-11 0v2h4v-2"/></symbol>
+      <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></symbol>
+      <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2m6-10a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm10 10v-2a4 4 0 0 0-3-3.87m-1-12.13a4 4 0 0 1 0 7.75"/></symbol>
+      <symbol id="i-building" viewBox="0 0 24 24"><path d="M3 21h18M5 21V7l7-4 7 4v14M9 10h.01M15 10h.01M9 14h.01M15 14h.01M10 21v-4h4v4"/></symbol>
+      <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M16 3v4M8 3v4M3 10h18"/></symbol>
+      <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4L7.3 15a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1L11 7.4h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1-.1 2Z"/></symbol>
+      <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
+      <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 13h4"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></symbol>
+      <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+      <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-7-7 7 7-7 7"/></symbol>
+      <symbol id="i-close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
+      <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+    </svg>
+
+    <div class="app-shell" id="app">
+      <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
+        <a class="brand" href="#dashboard" data-route="dashboard">
+          <span class="brand-symbol">c</span>
+          <span class="brand-name">career<span>OS</span></span>
+        </a>
+        <div class="workspace-label">WORKSPACE</div>
+        <div class="role-control">
+          <label>Assigned role</label>
+          <div class="role-summary" id="assigned-role" aria-live="polite">Checking your sign-in…</div>
+        </div>
+        <p class="role-note" id="role-note">Navigation is based on your verified account role.</p>
+        <nav class="side-nav" id="side-nav" aria-label="Workspace pages"></nav>
+        <div class="sidebar-bottom">
+          <div class="setup-card">
+            <span class="setup-icon"><svg class="icon"><use href="#i-spark"/></svg></span>
+            <strong>Make it yours</strong>
+            <span>Connect your account to start building your career profile.</span>
+            <button type="button" class="text-button" data-route="login">Set up account <svg class="icon"><use href="#i-arrow"/></svg></button>
+          </div>
+          <button type="button" class="profile-button" data-route="profile">
+            <span class="avatar" id="user-avatar">?</span>
+            <span class="profile-copy"><strong id="user-name">Your account</strong><small id="user-role">Not signed in</small></span>
+            <svg class="icon profile-more"><use href="#i-settings"/></svg>
+          </button>
+        </div>
+      </aside>
+
+      <div class="main-column">
+        <header class="topbar">
+          <button class="icon-button mobile-menu" type="button" id="menu-toggle" aria-label="Open navigation" aria-expanded="false">
+            <svg class="icon"><use href="#i-menu"/></svg>
+          </button>
+          <div class="breadcrumb"><span>Workspace</span><span class="breadcrumb-separator">/</span><strong id="breadcrumb-current">Dashboard</strong></div>
+          <div class="topbar-actions">
+            <span class="connection-state"><span class="connection-dot" id="connection-dot"></span><span id="connection-label">Checking connection</span></span>
+            <button type="button" class="icon-button theme-toggle" id="theme-toggle" aria-label="Switch to dark theme"><svg class="icon"><use href="#i-moon"/></svg></button>
+            <button type="button" class="icon-button notification-button" aria-label="Notifications" data-action="notifications"><svg class="icon"><use href="#i-bell"/></svg></button>
+            <button type="button" class="top-avatar" data-route="profile" aria-label="Open profile">?</button>
+          </div>
+        </header>
+        <main class="content" id="page-content" tabindex="-1"></main>
+      </div>
+      <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile navigation"></nav>
+      <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
+      <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
+    </div>
+    <dialog class="app-dialog" id="app-dialog" aria-labelledby="dialog-title">
+      <form method="dialog" class="dialog-close-form"><button type="submit" class="icon-button" aria-label="Close dialog"><svg class="icon"><use href="#i-close"/></svg></button></form>
+      <span class="dialog-icon"><svg class="icon"><use href="#i-spark"/></svg></span>
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-message"></p>
+      <div class="dialog-actions" id="dialog-actions"></div>
+    </dialog>
+  </body>
+</html>

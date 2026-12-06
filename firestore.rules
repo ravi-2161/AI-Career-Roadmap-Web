@@ -1,0 +1,250 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath() {
+      return /databases/$(database)/documents/users/$(request.auth.uid);
+    }
+
+    function userData() {
+      return get(userPath()).data;
+    }
+
+    function hasCurrentAuthorization() {
+      return signedIn()
+        && request.auth.token.keys().hasAll(['role', 'auth_version'])
+        && request.auth.token.auth_version is int
+        && exists(userPath())
+        && userData().get('role', '') == request.auth.token.role
+        && userData().get('authVersion', 0) == request.auth.token.auth_version
+        && userData().get('collegeId', null) == request.auth.token.get('college_id', null);
+    }
+
+    function isStudent() {
+      return hasCurrentAuthorization() && request.auth.token.role == 'student';
+    }
+
+    function isPlacementOfficer() {
+      return hasCurrentAuthorization() && request.auth.token.role == 'placement_officer';
+    }
+
+    function isSuperAdmin() {
+      return hasCurrentAuthorization() && request.auth.token.role == 'super_admin';
+    }
+
+    function officerFor(collegeId) {
+      return isPlacementOfficer()
+        && request.auth.token.get('college_id', '') == collegeId;
+    }
+
+    function memberOf(collegeId) {
+      return hasCurrentAuthorization()
+        && request.auth.token.get('college_id', '') == collegeId;
+    }
+
+    function owns(data) {
+      return hasCurrentAuthorization() && data.get('ownerUid', '') == request.auth.uid;
+    }
+
+    function ownCreate(data) {
+      return hasCurrentAuthorization()
+        && data.get('ownerUid', '') == request.auth.uid
+        && (
+          !data.keys().hasAny(['collegeId'])
+          || data.collegeId == request.auth.token.get('college_id', null)
+        );
+    }
+
+    function ownUpdate() {
+      return owns(resource.data)
+        && request.resource.data.get('ownerUid', '') == request.auth.uid
+        && request.resource.data.get('collegeId', null) == resource.data.get('collegeId', null);
+    }
+
+    match /users/{uid} {
+      allow get: if hasCurrentAuthorization()
+        && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isSuperAdmin();
+      allow create, delete: if false;
+      allow update: if hasCurrentAuthorization()
+        && request.auth.uid == uid
+        && request.resource.data.get('uid', '') == resource.data.get('uid', '')
+        && request.resource.data.get('role', '') == resource.data.get('role', '')
+        && request.resource.data.get('collegeId', null) == resource.data.get('collegeId', null)
+        && request.resource.data.get('authVersion', 0) == resource.data.get('authVersion', 0)
+        && request.resource.data.get('email', null) == resource.data.get('email', null)
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['displayName', 'photoURL', 'updatedAt']);
+    }
+
+    match /colleges/{collegeId} {
+      allow read: if isSuperAdmin()
+        || officerFor(collegeId)
+        || (hasCurrentAuthorization() && resource.data.get('status', '') == 'active');
+      allow write: if false;
+    }
+
+    match /departments/{departmentId} {
+      allow read: if isSuperAdmin()
+        || officerFor(resource.data.get('collegeId', ''))
+        || memberOf(resource.data.get('collegeId', ''));
+      allow write: if false;
+    }
+
+    match /student_profiles/{uid} {
+      allow read: if (hasCurrentAuthorization() && request.auth.uid == uid)
+        || officerFor(resource.data.get('collegeId', ''))
+        || isSuperAdmin();
+      allow create: if isStudent()
+        && request.auth.uid == uid
+        && request.resource.data.get('ownerUid', '') == uid
+        && (
+          !request.resource.data.keys().hasAny(['collegeId'])
+          || request.resource.data.collegeId == request.auth.token.get('college_id', null)
+        )
+        && request.resource.data.keys().hasOnly([
+          'ownerUid', 'collegeId', 'fullName', 'college', 'degree',
+          'studyYear', 'graduationYear', 'department', 'interests',
+          'createdAt', 'updatedAt'
+        ]);
+      allow update: if isStudent()
+        && request.auth.uid == uid
+        && ownUpdate()
+        && request.resource.data.keys().hasOnly([
+          'ownerUid', 'collegeId', 'fullName', 'college', 'degree',
+          'studyYear', 'graduationYear', 'department', 'interests',
+          'createdAt', 'updatedAt'
+        ]);
+      allow delete: if isStudent() && request.auth.uid == uid;
+    }
+
+    match /assessments/{recordId} {
+      allow read: if owns(resource.data) || isSuperAdmin();
+      allow create: if isStudent() && ownCreate(request.resource.data);
+      allow update: if isStudent() && ownUpdate();
+      allow delete: if isStudent() && owns(resource.data);
+    }
+
+    match /recommendations/{recordId} {
+      allow read: if owns(resource.data) || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /ai_usage/{eventId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /roadmaps/{recordId} {
+      allow read: if owns(resource.data) || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /resources/{recordId} {
+      allow read: if hasCurrentAuthorization()
+        && (
+          resource.data.get('isPublished', false) == true
+          || owns(resource.data)
+          || isSuperAdmin()
+          || officerFor(resource.data.get('collegeId', ''))
+        );
+      allow write: if false;
+    }
+
+    match /projects/{recordId} {
+      allow read: if hasCurrentAuthorization()
+        && (
+          resource.data.get('isPublished', false) == true
+          || owns(resource.data)
+          || isSuperAdmin()
+        );
+      allow write: if false;
+    }
+
+    match /resumes/{recordId} {
+      allow read: if owns(resource.data);
+      allow create, update, delete: if false;
+    }
+
+    match /job_descriptions/{recordId} {
+      allow read: if owns(resource.data) || isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /interviews/{recordId} {
+      allow read: if owns(resource.data) || isSuperAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /progress_events/{recordId} {
+      allow read: if owns(resource.data) || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /career_roles/{recordId} {
+      allow read: if hasCurrentAuthorization();
+      allow write: if false;
+    }
+
+    match /skill_catalog/{recordId} {
+      allow read: if hasCurrentAuthorization();
+      allow write: if false;
+    }
+
+    match /placement_drives/{driveId} {
+      allow read: if isSuperAdmin()
+        || officerFor(resource.data.get('collegeId', ''))
+        || (
+          memberOf(resource.data.get('collegeId', ''))
+          && resource.data.get('status', '') == 'published'
+        );
+      allow write: if false;
+    }
+
+    match /applications/{applicationId} {
+      allow read: if owns(resource.data)
+        || officerFor(resource.data.get('collegeId', ''))
+        || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /training_programs/{programId} {
+      allow read: if isSuperAdmin()
+        || officerFor(resource.data.get('collegeId', ''))
+        || (
+          memberOf(resource.data.get('collegeId', ''))
+          && resource.data.get('status', '') == 'published'
+        );
+      allow write: if false;
+    }
+
+    match /training_enrollments/{enrollmentId} {
+      allow read: if owns(resource.data)
+        || officerFor(resource.data.get('collegeId', ''))
+        || isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /system_settings/{settingId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if owns(resource.data);
+      allow write: if false;
+    }
+
+    match /audit_logs/{eventId} {
+      allow read: if isSuperAdmin();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

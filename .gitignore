@@ -1,0 +1,44 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Environment and credentials
+.env
+.env.*
+!.env.example
+secrets/
+backend/secrets/
+*.pem
+*service-account*.json
+*service_account*.json
+serviceAccount*.json
+*-firebase-adminsdk-*.json
+*private-credentials*.json
+*private_credentials*.json
+*credentials*.json
+firebase-debug.log
+.firebase/
+
+# JavaScript / Capacitor
+node_modules/
+frontend/js/firebase-config.local.js
+android/.gradle/
+android/local.properties
+android/app/google-services.json
+android/**/build/
+android/.idea/
+*.jks
+*.keystore
+*.p12
+keystore.properties
+
+# Editors and operating systems
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+Thumbs.db

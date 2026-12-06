@@ -1,0 +1,34 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userPath(uid) {
+      return /databases/(default)/documents/users/$(uid);
+    }
+
+    function hasCurrentAuthorization(uid) {
+      return signedIn()
+        && request.auth.uid == uid
+        && request.auth.token.keys().hasAll(['role', 'auth_version'])
+        && request.auth.token.role == 'student'
+        && request.auth.token.auth_version is int
+        && firestore.exists(userPath(uid))
+        && firestore.get(userPath(uid)).data.get('role', '') == request.auth.token.role
+        && firestore.get(userPath(uid)).data.get('authVersion', 0) == request.auth.token.auth_version
+        && firestore.get(userPath(uid)).data.get('collegeId', null)
+          == request.auth.token.get('college_id', null);
+    }
+
+    match /users/{uid}/documents/{documentId} {
+      allow read: if hasCurrentAuthorization(uid);
+      allow create, update, delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

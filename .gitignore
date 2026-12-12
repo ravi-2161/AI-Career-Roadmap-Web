@@ -23,6 +23,9 @@ serviceAccount*.json
 firebase-debug.log
 .firebase/
 
+# Local server fallback data
+.data/
+
 # JavaScript / Capacitor
 node_modules/
 frontend/js/firebase-config.local.js

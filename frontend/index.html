@@ -2,21 +2,28 @@
 <html lang="en">
   <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="google-site-verification" content="c_AmNLtBlTMRZZsqhv5rcqdkhJHQzLFVpEnpIy0X2zQ" />
     <meta name="theme-color" content="#f5f7fb">
     <meta name="description" content="Personalized career guidance and placement preparation for students and campus teams.">
-    <title>CareerOS — Career Roadmap</title>
-    <link rel="stylesheet" href="./css/styles.css">
+    <title>CareerGo</title>
+    <meta name="apple-mobile-web-app-title" content="CareerGo">
+    <link rel="icon" type="image/png" href="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png">
+    <link rel="apple-touch-icon" href="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png">
+    <meta property="og:title" content="CareerGo">
+    <meta property="og:description" content="Personalized career guidance and placement preparation for students and campus teams.">
+    <meta property="og:image" content="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png">
+    <link rel="stylesheet" href="./css/styles.css?v=20261211-2">
     <script type="importmap">
       {
         "imports": {
           "@capacitor/app": "https://esm.sh/@capacitor/app@7.1.2?external=@capacitor/core",
-          "@capacitor/core": "https://esm.sh/@capacitor/core@7.6.11",
-          "@capacitor-firebase/authentication": "https://esm.sh/@capacitor-firebase/authentication@7.5.0?external=@capacitor/core"
+          "@capacitor/browser": "https://esm.sh/@capacitor/browser@7.0.2?external=@capacitor/core",
+          "@capacitor/core": "https://esm.sh/@capacitor/core@7.6.11"
         }
       }
     </script>
-    <script type="module" src="./js/app.js"></script>
+    <script type="module" src="./js/app.js?v=20261211-2"></script>
   </head>
   <body>
     <svg class="icon-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -36,8 +43,6 @@
       <symbol id="i-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="m19.4 15 .1.1 1.4 1.1-1.4 2.4-1.7-.7a8 8 0 0 1-1.7 1l-.3 1.8h-2.8l-.3-1.8a8 8 0 0 1-1.7-1l-1.7.7-1.4-2.4L7.3 15a8 8 0 0 1 0-2l-1.4-1.1 1.4-2.4 1.7.7a8 8 0 0 1 1.7-1L11 7.4h2.8l.3 1.8a8 8 0 0 1 1.7 1l1.7-.7 1.4 2.4-1.4 1.1a8 8 0 0 1-.1 2Z"/></symbol>
       <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></symbol>
       <symbol id="i-bell" viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9m-8 13h4"/></symbol>
-      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.9 13A9 9 0 0 1 11 3.1 9 9 0 1 0 20.9 13Z"/></symbol>
-      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></symbol>
       <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
       <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14m-7-7 7 7-7 7"/></symbol>
       <symbol id="i-close" viewBox="0 0 24 24"><path d="m18 6-12 12M6 6l12 12"/></symbol>
@@ -46,9 +51,8 @@
 
     <div class="app-shell" id="app">
       <aside class="sidebar" id="sidebar" aria-label="Primary navigation">
-        <a class="brand" href="#dashboard" data-route="dashboard">
-          <span class="brand-symbol">c</span>
-          <span class="brand-name">career<span>OS</span></span>
+        <a class="brand" href="#dashboard" data-route="dashboard" aria-label="CareerGo Home">
+          <img class="brand-logo" src="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png" alt="CareerGo — Grow, Get Hired, Succeed">
         </a>
         <div class="workspace-label">WORKSPACE</div>
         <div class="role-control">
@@ -58,7 +62,7 @@
         <p class="role-note" id="role-note">Navigation is based on your verified account role.</p>
         <nav class="side-nav" id="side-nav" aria-label="Workspace pages"></nav>
         <div class="sidebar-bottom">
-          <div class="setup-card">
+          <div class="setup-card" id="setup-card" hidden>
             <span class="setup-icon"><svg class="icon"><use href="#i-spark"/></svg></span>
             <strong>Make it yours</strong>
             <span>Connect your account to start building your career profile.</span>
@@ -69,6 +73,11 @@
             <span class="profile-copy"><strong id="user-name">Your account</strong><small id="user-role">Not signed in</small></span>
             <svg class="icon profile-more"><use href="#i-settings"/></svg>
           </button>
+          <div class="sidebar-legal">
+            <a href="/privacy">Privacy Policy</a>
+            <span aria-hidden="true">&middot;</span>
+            <a href="/terms">Terms of Service</a>
+          </div>
         </div>
       </aside>
 
@@ -77,10 +86,12 @@
           <button class="icon-button mobile-menu" type="button" id="menu-toggle" aria-label="Open navigation" aria-expanded="false">
             <svg class="icon"><use href="#i-menu"/></svg>
           </button>
+          <a class="topbar-brand" href="#dashboard" data-route="dashboard" aria-label="CareerGo Home">
+            <img class="topbar-logo" src="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png" alt="CareerGo">
+          </a>
           <div class="breadcrumb"><span>Workspace</span><span class="breadcrumb-separator">/</span><strong id="breadcrumb-current">Dashboard</strong></div>
           <div class="topbar-actions">
             <span class="connection-state"><span class="connection-dot" id="connection-dot"></span><span id="connection-label">Checking connection</span></span>
-            <button type="button" class="icon-button theme-toggle" id="theme-toggle" aria-label="Switch to dark theme"><svg class="icon"><use href="#i-moon"/></svg></button>
             <button type="button" class="icon-button notification-button" aria-label="Notifications" data-action="notifications"><svg class="icon"><use href="#i-bell"/></svg></button>
             <button type="button" class="top-avatar" data-route="profile" aria-label="Open profile">?</button>
           </div>
@@ -93,7 +104,7 @@
     </div>
     <dialog class="app-dialog" id="app-dialog" aria-labelledby="dialog-title">
       <form method="dialog" class="dialog-close-form"><button type="submit" class="icon-button" aria-label="Close dialog"><svg class="icon"><use href="#i-close"/></svg></button></form>
-      <span class="dialog-icon"><svg class="icon"><use href="#i-spark"/></svg></span>
+      <span class="dialog-icon dialog-icon-logo"><img src="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png" alt=""></span>
       <h2 id="dialog-title"></h2>
       <p id="dialog-message"></p>
       <div class="dialog-actions" id="dialog-actions"></div>

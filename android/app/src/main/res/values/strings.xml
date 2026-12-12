@@ -1,7 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
-    <string name="app_name">AI Career Roadmap Generator</string>
-    <string name="title_activity_main">AI Career Roadmap Generator</string>
+    <string name="app_name">CareerGo</string>
+    <string name="title_activity_main">CareerGo</string>
     <string name="package_name">com.careeros.aicareerroadmap</string>
     <string name="custom_url_scheme">com.careeros.aicareerroadmap</string>
 </resources>

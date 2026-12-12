@@ -1,13 +1,8 @@
 {
   "appId": "com.careeros.aicareerroadmap",
-  "appName": "AI Career Roadmap Generator",
+  "appName": "CareerGo",
   "webDir": "frontend",
   "server": {
     "androidScheme": "https"
-  },
-  "plugins": {
-    "FirebaseAuthentication": {
-      "providers": ["google.com"]
-    }
   }
 }

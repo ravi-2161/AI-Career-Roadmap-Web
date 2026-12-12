@@ -3,14 +3,24 @@ import {
   API_CONFIGURATION_ERROR
 } from "../config.js";
 
+async function resolveAccessToken(user, forceRefresh = false) {
+  if (typeof user?.getAccessToken === "function") {
+    return user.getAccessToken(forceRefresh);
+  }
+  if (typeof user?.getIdToken === "function") {
+    return user.getIdToken(forceRefresh);
+  }
+  throw new Error("Sign in with a valid Supabase session before requesting this service.");
+}
+
 export async function authenticatedApiRequest(user, path, options = {}) {
   if (!user) {
     throw new Error("Sign in before requesting this service.");
   }
   if (!API_BASE_URL) {
-    throw new Error(API_CONFIGURATION_ERROR || "The FastAPI origin is not configured.");
+    throw new Error(API_CONFIGURATION_ERROR || "The CareerGo API origin is not configured.");
   }
-  const token = await user.getIdToken();
+  const token = await resolveAccessToken(user, false);
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -24,7 +34,7 @@ export async function authenticatedApiRequest(user, path, options = {}) {
   } catch (error) {
     if (error instanceof TypeError) {
       throw new Error(
-        "Could not reach FastAPI. Check the device connection, HTTPS URL, TLS certificate, and backend CORS settings."
+        "Could not reach the CareerGo backend. Check your internet connection and server availability."
       );
     }
     throw error;
@@ -44,7 +54,6 @@ export async function authenticatedApiRequest(user, path, options = {}) {
 
 export async function provisionAuthenticatedUser(user) {
   await authenticatedApiRequest(user, "/api/v1/auth/provision", { method: "POST" });
-  await user.getIdToken(true);
   return authenticatedApiRequest(user, "/api/v1/auth/me");
 }
 

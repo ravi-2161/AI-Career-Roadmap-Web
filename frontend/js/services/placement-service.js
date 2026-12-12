@@ -9,8 +9,10 @@ export function placementApiRequest(user, path, method = "GET", payload) {
 
 export async function downloadPlacementReport(user, path) {
   if (!user) throw new Error("Sign in before exporting a placement report.");
-  if (!API_BASE_URL) throw new Error(API_CONFIGURATION_ERROR || "The FastAPI origin is not configured.");
-  const token = await user.getIdToken();
+  if (!API_BASE_URL) throw new Error(API_CONFIGURATION_ERROR || "The CareerGo API origin is not configured.");
+  const token = typeof user.getAccessToken === "function"
+    ? await user.getAccessToken()
+    : await user.getIdToken();
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
@@ -18,7 +20,7 @@ export async function downloadPlacementReport(user, path) {
     });
   } catch (error) {
     if (error instanceof TypeError) {
-      throw new Error("Could not reach FastAPI. Check the device connection, HTTPS URL, TLS certificate, and backend CORS settings.");
+      throw new Error("Could not reach the CareerGo backend. Check your internet connection and try again.");
     }
     throw error;
   }

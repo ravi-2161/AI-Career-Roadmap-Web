@@ -1,8 +1,11 @@
 import {
-  auth,
-  firebaseInitializationError,
-  isFirebaseConfigured
-} from "./firebase.js";
+  getPublicAuthSettings,
+  getSupabaseInitializationError,
+  handleSupabaseAuthCallbackUrl,
+  initSupabase,
+  isSupabaseConfigured,
+  retrySupabaseInit
+} from "./supabase.js";
 import {
   API_BASE_URL,
   API_CONFIGURATION_ERROR,
@@ -15,15 +18,20 @@ import {
   signIn,
   signInWithGoogle,
   signOut,
+  updateAccountPassword,
   updateAccountProfile
 } from "./services/auth-service.js";
 import {
   getStudentProfile,
   listOwnResumes,
   saveStudentProfile
-} from "./services/firestore-service.js";
+} from "./services/profile-service.js";
 import {
-  downloadPrivateResume
+  deletePrivateFile,
+  downloadPrivateFile,
+  downloadPrivateResume,
+  listPrivateFiles,
+  uploadPrivateFile
 } from "./services/storage-service.js";
 import {
   deleteResumeFromApi,
@@ -50,11 +58,23 @@ import {
 } from "./services/interview-service.js";
 import {
   analyzeSkillGap,
+  archiveRoadmap,
   createRoadmap,
+  deleteRoadmap,
+  listRoadmapCatalog,
   listRoadmaps,
   regenerateRoadmap,
-  updateRoadmapProgress
+  updateRoadmapProgress,
+  updateRoadmapStatus
 } from "./services/roadmap-service.js";
+import {
+  getCourse,
+  getMyLearning,
+  listCourses,
+  saveCourse,
+  unsaveCourse,
+  updateCourseProgress
+} from "./services/course-service.js";
 import {
   downloadPlacementReport,
   placementApiRequest
@@ -130,7 +150,7 @@ const workspaces = {
       },
       { title: "PERSONAL", items: [["progress", "Progress", "chart"], ["profile", "Profile & settings", "user"]] }
     ],
-    mobile: [["dashboard", "Home", "grid"], ["career-advisor", "Careers", "spark"], ["roadmap", "Roadmap", "route"], ["interviews", "Practice", "mic"], ["profile", "Profile", "user"]]
+    mobile: [["dashboard", "Home", "grid"], ["roadmap", "Roadmap", "route"], ["courses", "Courses", "book"], ["interviews", "Practice", "mic"], ["profile", "Profile", "user"]]
   },
   officer: {
     label: "Placement officer",
@@ -177,8 +197,8 @@ const pages = {
   dashboard: { title: "Dashboard", description: "Your career journey, all in one place.", icon: "grid" },
   "career-advisor": { title: "Career advisor", description: "Explore a direction that fits your interests, strengths and goals.", icon: "spark" },
   skills: { title: "Skill gap analysis", description: "Understand the skills required for the roles you want to pursue.", icon: "chart" },
-  roadmap: { title: "Learning roadmap", description: "A step-by-step plan tailored to your career goals.", icon: "route" },
-  courses: { title: "Learning resources", description: "Find learning material that supports your next step.", icon: "book" },
+  roadmap: { title: "Learning roadmaps", description: "Explore 16 curated learning paths or generate a personalized AI roadmap.", icon: "route" },
+  courses: { title: "Courses", description: "Discover verified courses, tutorials, and official docs connected to your roadmaps.", icon: "book" },
   projects: { title: "Project recommendations", description: "Build practical experience with projects relevant to your goals.", icon: "code" },
   resume: { title: "Resume analyzer", description: "Get structured feedback on a resume when analysis is available.", icon: "file" },
   interviews: { title: "Mock interviews", description: "Practice interview skills with guided preparation.", icon: "mic" },
@@ -410,14 +430,44 @@ const state = {
   roadmapsLoading: false,
   roadmapsLoadedFor: null,
   selectedRoadmapId: null,
-  roadmapCareer: "Software Development",
-  roadmapDuration: "30_days",
+  roadmapTab: "explore",
+  roadmapStatusFilter: "all",
+  roadmapCatalog: [],
+  roadmapCatalogLoading: false,
+  roadmapCatalogError: null,
+  roadmapCatalogLoadedFor: null,
+  roadmapCatalogFilters: { q: "", category: "all", difficulty: "all", technology: "all" },
+  roadmapCatalogMeta: { categories: [], difficulties: ["beginner", "intermediate", "advanced"], technologies: [] },
+  previewCatalogPathId: null,
+  roadmapStartingPathId: null,
+  roadmapCareer: "Python Development",
+  roadmapTargetJob: "",
+  roadmapEducation: "",
+  roadmapExperience: "",
+  roadmapInterests: "",
+  roadmapDuration: "90_days",
   customDurationDays: 90,
   weeklyStudyHours: 8,
   roadmapFocusNotes: "",
   roadmapCreating: false,
   roadmapUpdatingItem: null,
   roadmapRegenerating: false,
+  pendingRoadmapDelete: null,
+  courses: [],
+  coursesLoading: false,
+  coursesError: null,
+  coursesLoadedFor: null,
+  coursesFilters: { q: "", category: "all", difficulty: "all", pricing: "all", provider: "all", state: "all" },
+  coursesMeta: { categories: [], difficulties: ["beginner", "intermediate", "advanced"], pricing: ["free", "paid"], providers: [] },
+  selectedCourseId: null,
+  selectedCourseDetail: null,
+  selectedCourseLoading: false,
+  courseActionBusyId: null,
+  courseReturnRoute: null,
+  myLearning: null,
+  myLearningLoading: false,
+  myLearningError: null,
+  myLearningLoadedFor: null,
   resumes: [],
   resumesError: null,
   resumesLoading: false,
@@ -427,6 +477,13 @@ const state = {
   resumeAnalysisLoadingId: null,
   resumeAnalysisError: null,
   pendingResumeDelete: null,
+  privateFiles: [],
+  privateFilesCategory: "all",
+  privateFilesLoading: false,
+  privateFilesError: null,
+  privateFilesLoadedFor: null,
+  privateFileUploading: false,
+  pendingPrivateFileDelete: null,
   jobDescriptions: [],
   jobDescriptionsError: null,
   jobDescriptionsLoading: false,
@@ -785,12 +842,12 @@ function placementDashboardScreen(route) {
     ${pageHeader(route, `<button class="button button-secondary button-small" type="button" data-action="refresh-placement">${icon("refresh")} Refresh</button>`)}
     <section class="welcome-banner ${isOfficer ? "welcome-sage" : "welcome-ink"}">
       <div class="welcome-copy"><span class="welcome-kicker">${details.eyebrow}</span><h2>Welcome${state.user?.displayName ? `, ${escapeHTML(state.user.displayName)}` : ""}.</h2><p>${escapeHTML(details.body)}</p></div>
-      <div class="welcome-art" aria-hidden="true"><div class="art-center">${icon(details.icon, "icon art-icon")}</div></div>
+      <div class="welcome-art" aria-hidden="true"><div class="art-center art-center-logo"><img class="welcome-logo" src="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png" alt=""></div></div>
     </section>
     <div class="stats-grid">${metrics.join("")}</div>
     <div class="section-grid">
       <section class="panel panel-large">
-        <div class="panel-heading"><div><h2>${isOfficer ? "Recent student readiness" : "Platform overview"}</h2><p>${isOfficer ? "Scores use available saved learning and preparation signals only." : "Counts returned from Firestore by the admin API."}</p></div></div>
+        <div class="panel-heading"><div><h2>${isOfficer ? "Recent student readiness" : "Platform overview"}</h2><p>${isOfficer ? "Scores use available saved learning and preparation signals only." : "Counts returned from Supabase PostgreSQL by the admin API."}</p></div></div>
         ${isOfficer ? placementTable(["STUDENT", "DEPARTMENT", "READINESS", "ROADMAP"], rows, "Students will appear when their account is assigned to this college and they have saved placement activity.") : emptyPanel({ iconName: "building", title: "Manage platform records", body: "Open the institution, user, catalogue, AI usage, and audit sections from the sidebar." })}
       </section>
       <section class="panel action-panel"><div class="panel-heading"><div><h2>Quick actions</h2><p>Open a protected workspace</p></div></div>
@@ -842,6 +899,123 @@ function statCard(label, glyph) {
   `;
 }
 
+function myLearningDashboardSection() {
+  if (!state.user || state.role !== "student") return "";
+  if (state.myLearningLoading && !state.myLearning) {
+    return `<section class="panel my-learning-panel"><div class="loading-state"><span class="loading-spinner" aria-hidden="true"></span><span>Loading your My Learning overview…</span></div></section>`;
+  }
+  if (state.myLearningError && !state.myLearning) {
+    return `<section class="panel my-learning-panel"><div class="empty-state"><h3>My Learning could not be loaded</h3><p>${escapeHTML(state.myLearningError)}</p><button type="button" class="button button-secondary button-small" data-action="retry-my-learning">Try again</button></div></section>`;
+  }
+  const ml = state.myLearning;
+  if (!ml) return "";
+  const s = ml.summary || {};
+  const cont = ml.continue_learning;
+  const activeRoadmaps = ml.active_roadmaps || [];
+  const completedRoadmaps = ml.completed_roadmaps || [];
+  const savedCourses = ml.saved_courses || [];
+  const completedCourses = ml.completed_courses || [];
+  const recentlyViewed = ml.recently_viewed_courses || [];
+
+  return `
+    <section class="panel my-learning-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>My Learning</h2>
+          <p>Real progress across your roadmaps, saved courses, and completed milestones</p>
+        </div>
+        <div class="inline-actions">
+          <button type="button" class="button button-secondary button-small" data-route="roadmap">${icon("route")} Roadmaps</button>
+          <button type="button" class="button button-primary button-small" data-route="courses">${icon("book")} Explore courses</button>
+        </div>
+      </div>
+
+      <div class="ml-metrics-grid">
+        <article class="ml-metric-card"><span>Active roadmaps</span><strong>${s.active_roadmaps_count ?? 0}</strong></article>
+        <article class="ml-metric-card"><span>Completed roadmaps</span><strong>${s.completed_roadmaps_count ?? 0}</strong></article>
+        <article class="ml-metric-card"><span>Saved courses</span><strong>${s.saved_courses_count ?? 0}</strong></article>
+        <article class="ml-metric-card"><span>Completed courses</span><strong>${s.completed_courses_count ?? 0}</strong></article>
+        <article class="ml-metric-card"><span>Overall progress</span><strong>${s.overall_progress_percentage ?? 0}%</strong></article>
+      </div>
+
+      ${cont ? `
+        <div class="ml-continue-card">
+          <div class="ml-continue-copy">
+            <span class="field-hint">CONTINUE LEARNING · ${escapeHTML(cont.stage_title || "Next step")}</span>
+            <h3>${escapeHTML(cont.roadmap_title)}</h3>
+            <p>Next up: <strong>${escapeHTML(cont.next_step_title)}</strong> (${cont.progress_percentage ?? 0}% complete)</p>
+          </div>
+          <button type="button" class="button button-primary" data-action="resume-roadmap" data-roadmap-id="${escapeHTML(cont.roadmap_id)}">Resume learning ${icon("arrow")}</button>
+        </div>
+      ` : `
+        <div class="ml-continue-card ml-continue-empty">
+          <div class="ml-continue-copy">
+            <span class="field-hint">CONTINUE LEARNING</span>
+            <h3>Start your first learning path</h3>
+            <p>Choose one of 16 curated roadmaps or generate a personalized AI plan to track your daily progress.</p>
+          </div>
+          <button type="button" class="button button-primary" data-route="roadmap">Explore 16 roadmaps ${icon("arrow")}</button>
+        </div>
+      `}
+
+      <div class="ml-columns">
+        <div class="ml-col">
+          <h3>Active &amp; completed roadmaps</h3>
+          ${(activeRoadmaps.length || completedRoadmaps.length) ? `
+            <div class="ml-list">
+              ${[...activeRoadmaps, ...completedRoadmaps].slice(0, 5).map((rm) => `
+                <article class="ml-item-row">
+                  <div class="ml-item-main">
+                    <div class="ml-item-top">
+                      <strong>${escapeHTML(rm.career_path)}</strong>
+                      <span class="status-chip">${escapeHTML(rm.status)}</span>
+                    </div>
+                    <div class="roadmap-progress-track ml-mini-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${rm.progress?.percentage ?? 0}"><span style="width:${rm.progress?.percentage ?? 0}%"></span></div>
+                    <small class="helper-text">${rm.progress?.percentage ?? 0}% complete · ${rm.progress?.completed_items ?? 0}/${rm.progress?.total_items ?? 0} items</small>
+                  </div>
+                  <button type="button" class="button button-quiet button-small" data-action="resume-roadmap" data-roadmap-id="${escapeHTML(rm.roadmap_id)}">Open</button>
+                </article>
+              `).join("")}
+            </div>
+          ` : `<p class="helper-text">No roadmaps started yet. Browse the 16 curated learning paths to get started.</p>`}
+        </div>
+
+        <div class="ml-col">
+          <h3>Saved &amp; completed courses</h3>
+          ${(savedCourses.length || completedCourses.length) ? `
+            <div class="ml-list">
+              ${[...completedCourses, ...savedCourses.filter((sc) => !completedCourses.some((cc) => cc.course_id === sc.course_id))].slice(0, 5).map((course) => `
+                <article class="ml-item-row">
+                  <div class="ml-item-main">
+                    <strong>${escapeHTML(course.title)}</strong>
+                    <small class="helper-text">${escapeHTML(course.provider)} · ${course.user_state?.status === "completed" ? "Completed" : course.user_state?.status === "in_progress" ? "In progress" : "Saved"}</small>
+                  </div>
+                  <button type="button" class="button button-quiet button-small" data-action="open-course-detail" data-course-id="${escapeHTML(course.course_id)}" data-return-route="dashboard">Details</button>
+                </article>
+              `).join("")}
+            </div>
+          ` : `<p class="helper-text">No saved or completed courses yet. Bookmark verified courses from the Courses directory.</p>`}
+        </div>
+      </div>
+
+      ${recentlyViewed.length ? `
+        <div class="ml-recent-section">
+          <h3>Recently viewed courses</h3>
+          <div class="ml-recent-grid">
+            ${recentlyViewed.slice(0, 4).map((course) => `
+              <button type="button" class="ml-recent-card" data-action="open-course-detail" data-course-id="${escapeHTML(course.course_id)}" data-return-route="dashboard">
+                <span class="field-hint">${escapeHTML(course.category)}</span>
+                <strong>${escapeHTML(course.title)}</strong>
+                <small>${escapeHTML(course.provider)} · ${course.is_free ? "Free" : "Paid"}</small>
+              </button>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+    </section>
+  `;
+}
+
 function studentDashboardActivityMarkup() {
   if (!state.user || state.role !== "student") {
     return emptyPanel({
@@ -875,7 +1049,7 @@ function studentDashboardActivityMarkup() {
     <div class="dashboard-activity-list">
       ${state.profile ? `<article><span class="field-hint">STUDENT PROFILE</span><strong>${escapeHTML(state.profile.degree || "Degree not set")} · ${escapeHTML(state.profile.department || "Department not set")}</strong><p class="helper-text">Graduation year: ${escapeHTML(String(state.profile.graduationYear || "Not set"))}</p></article>` : ""}
       ${latestRecommendation ? `<article><span class="field-hint">TOP CAREER MATCH</span><strong>${escapeHTML(latestRecommendation.career_path)}</strong><p class="helper-text">${escapeHTML(String(latestRecommendation.compatibility_score))}/100 compatibility · ${escapeHTML(latestRecommendation.career_domain)}</p><button type="button" class="button button-quiet button-small" data-route="career-advisor">View recommendation</button></article>` : ""}
-      ${latestRoadmap ? `<article><span class="field-hint">LATEST ROADMAP</span><strong>${escapeHTML(latestRoadmap.career_path)}</strong><p class="helper-text">${escapeHTML(String(latestRoadmap.progress?.percentage ?? 0))}% complete · ${escapeHTML(latestRoadmap.duration_label)}</p><button type="button" class="button button-quiet button-small" data-route="roadmap">Continue roadmap</button></article>` : ""}
+      ${latestRoadmap ? `<article><span class="field-hint">LATEST ROADMAP</span><strong>${escapeHTML(latestRoadmap.career_path)}</strong><p class="helper-text">${escapeHTML(String(latestRoadmap.progress?.percentage ?? 0))}% complete · ${escapeHTML(latestRoadmap.duration_label)}</p><button type="button" class="button button-quiet button-small" data-action="resume-roadmap" data-roadmap-id="${escapeHTML(latestRoadmap.roadmap_id)}">Continue roadmap</button></article>` : ""}
       ${latestInterview ? `<article><span class="field-hint">LATEST MOCK INTERVIEW</span><strong>${escapeHTML(latestInterview.category.replaceAll("_", " "))} · ${escapeHTML(latestInterview.status)}</strong><p class="helper-text">${escapeHTML(String(latestInterview.answered_count))} of ${escapeHTML(String(latestInterview.question_count))} questions answered${typeof latestInterview.overall_score === "number" ? ` · ${escapeHTML(String(latestInterview.overall_score))}/100` : ""}</p><button type="button" class="button button-quiet button-small" data-route="interviews">Open practice history</button></article>` : ""}
     </div>
   `;
@@ -900,7 +1074,7 @@ function homeScreen(route) {
       <div class="welcome-art" aria-hidden="true">
         <div class="art-orbit orbit-one"></div><div class="art-orbit orbit-two"></div>
         <span class="art-star star-one">✦</span><span class="art-star star-two">✳</span>
-        <div class="art-center">${icon(body.icon, "icon art-icon")}</div>
+        <div class="art-center art-center-logo"><img class="welcome-logo" src="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png" alt=""></div>
       </div>
     </section>
     <div class="stats-grid">
@@ -908,6 +1082,7 @@ function homeScreen(route) {
         ? statCard("Career profile", "user") + statCard("Learning milestones", "route") + statCard("Preparation activity", "chart")
         : ""}
     </div>
+    ${myLearningDashboardSection()}
     <div class="section-grid">
       <section class="panel panel-large">
         <div class="panel-heading">
@@ -918,14 +1093,19 @@ function homeScreen(route) {
       </section>
       <section class="panel action-panel">
         <div class="panel-heading"><div><h2>${isStudent ? "A good place to begin" : "Workspace setup"}</h2><p>Choose your next step</p></div></div>
+        <button type="button" class="quick-link" data-route="roadmap">
+          <span class="quick-link-icon">${icon("route")}</span>
+          <span><strong>Explore 16 roadmaps</strong><small>Curated paths and AI-personalized plans</small></span>
+          ${icon("arrow")}
+        </button>
+        <button type="button" class="quick-link" data-route="courses">
+          <span class="quick-link-icon">${icon("book")}</span>
+          <span><strong>Browse verified courses</strong><small>Free tutorials, docs, and certifications</small></span>
+          ${icon("arrow")}
+        </button>
         <button type="button" class="quick-link" data-route="career-advisor">
           <span class="quick-link-icon">${icon("spark")}</span>
           <span><strong>Explore career guidance</strong><small>Assessment and career direction</small></span>
-          ${icon("arrow")}
-        </button>
-        <button type="button" class="quick-link" data-route="roadmap">
-          <span class="quick-link-icon">${icon("route")}</span>
-          <span><strong>View your roadmap</strong><small>Available when the required services are connected</small></span>
           ${icon("arrow")}
         </button>
         ${!state.user ? notice({ title: "Sign in to connect your workspace", body: "The dashboard reads only your saved profile and authorized API history; it never creates demonstration activity.", action: "No personal activity is loaded while signed out." }) : ""}
@@ -1042,7 +1222,7 @@ function advisorScreen() {
       </section>
     </div>
     <section class="panel career-results-panel">
-      <div class="panel-heading"><div><h2>Your saved recommendations</h2><p>Results are returned by FastAPI and persisted to Firestore.</p></div><button type="button" class="button button-quiet button-small" data-action="retry-career-recommendations"${!hasStudentAccess || state.careerRecommendationsLoading ? " disabled" : ""}>Refresh</button></div>
+      <div class="panel-heading"><div><h2>Your saved recommendations</h2><p>Results are persisted to your private Supabase PostgreSQL account.</p></div><button type="button" class="button button-quiet button-small" data-action="retry-career-recommendations"${!hasStudentAccess || state.careerRecommendationsLoading ? " disabled" : ""}>Refresh</button></div>
       ${hasStudentAccess ? careerRecommendationResultsMarkup() : emptyPanel({ iconName: "brief", title: "Sign in to view private results", body: "Recommendation history is scoped to the authenticated student." })}
     </section>
   `;
@@ -1070,6 +1250,80 @@ function resumeListMarkup() {
         <button type="button" class="icon-button" aria-label="Delete ${escapeHTML(resume.originalName)}" data-action="delete-resume" data-resume-id="${escapeHTML(resume.id)}">${icon("close")}</button>
       </div>
     `).join("")}
+  `;
+}
+
+function privateFilesVaultMarkup() {
+  const categoryLabels = {
+    all: "All files",
+    resumes: "Resumes",
+    certificates: "Certificates",
+    "learning-materials": "Learning materials",
+    "course-thumbnails": "Course thumbnails"
+  };
+  const visible = state.privateFilesCategory === "all"
+    ? state.privateFiles
+    : state.privateFiles.filter((file) => file.category === state.privateFilesCategory);
+
+  let bodyMarkup = "";
+  if (state.privateFilesLoading) {
+    bodyMarkup = `<div class="loading-state"><span class="loading-spinner" aria-hidden="true"></span><span>Loading your private files…</span></div>`;
+  } else if (state.privateFilesError) {
+    bodyMarkup = `<div class="empty-state"><p class="form-feedback feedback-error" role="alert">${escapeHTML(state.privateFilesError)}</p><button type="button" class="button button-secondary" data-action="retry-private-files">Try again</button></div>`;
+  } else if (!visible.length) {
+    bodyMarkup = `<div class="empty-state"><span class="empty-icon">${icon("file")}</span><h3>No files in this category</h3><p>Upload certificates, learning PDFs, resumes, or course thumbnails to keep them stored privately under your account.</p></div>`;
+  } else {
+    bodyMarkup = visible.map((file) => `
+      <div class="resume-record">
+        <span class="quick-link-icon">${icon("file")}</span>
+        <span class="resume-record-copy">
+          <strong>${escapeHTML(file.title || file.originalName)}</strong>
+          <small>${escapeHTML(categoryLabels[file.category] || file.category)} · ${Math.max(1, Math.ceil((file.size || 0) / 1024))} KB · Private signed download</small>
+        </span>
+        <button type="button" class="button button-secondary button-small" data-action="download-private-file" data-file-id="${escapeHTML(file.file_id || file.id)}">Download</button>
+        <button type="button" class="icon-button" aria-label="Delete ${escapeHTML(file.originalName)}" data-action="delete-private-file" data-file-id="${escapeHTML(file.file_id || file.id)}">${icon("close")}</button>
+      </div>
+    `).join("");
+  }
+
+  return `
+    <section class="panel" style="margin-top: 20px;">
+      <div class="panel-heading">
+        <div>
+          <h2>Certificates &amp; Learning Materials</h2>
+          <p>Store resumes, certificates, learning PDFs, and thumbnails privately with temporary signed download links.</p>
+        </div>
+        <button type="button" class="button button-quiet button-small" data-action="retry-private-files"${state.privateFilesLoading ? " disabled" : ""}>Refresh</button>
+      </div>
+      <form class="feature-form" data-private-file-form>
+        <div class="field-grid">
+          <div>
+            <label for="private-file-category">Category</label>
+            <select id="private-file-category" name="category">
+              <option value="certificates">Certificate (PDF, PNG, JPG, WebP — max 10 MB)</option>
+              <option value="learning-materials">Learning material / PDF (PDF, DOCX, TXT, image — max 15 MB)</option>
+              <option value="resumes">Resume (PDF, DOCX, TXT — max 10 MB)</option>
+              <option value="course-thumbnails">Course thumbnail (PNG, JPG, WebP — max 5 MB)</option>
+            </select>
+          </div>
+          <div>
+            <label for="private-file-title">Label <span class="field-hint">Optional</span></label>
+            <input id="private-file-title" name="title" type="text" maxlength="140" placeholder="e.g., AWS Cloud Practitioner Certificate">
+          </div>
+        </div>
+        <label for="private-file-input">File</label>
+        <input id="private-file-input" name="file" type="file" accept=".pdf,.docx,.txt,.png,.jpg,.jpeg,.webp" required>
+        <small class="helper-text">Files are validated on the server and organized strictly under your verified account folder. Downloads use short-lived signed URLs.</small>
+        <button class="button button-primary" type="submit"${state.privateFileUploading ? " disabled" : ""}>${state.privateFileUploading ? "Uploading…" : "Upload privately"} ${icon("arrow")}</button>
+        <p class="form-feedback" role="status" data-private-file-feedback></p>
+      </form>
+      <div class="filter-pills" role="tablist" aria-label="Filter files by category">
+        ${Object.entries(categoryLabels).map(([key, label]) => `
+          <button type="button" class="filter-pill${state.privateFilesCategory === key ? " active" : ""}" data-action="filter-private-files" data-file-category="${escapeHTML(key)}">${escapeHTML(label)}</button>
+        `).join("")}
+      </div>
+      <div class="resume-list" id="private-files-list" aria-live="polite" style="margin-top: 14px;">${bodyMarkup}</div>
+    </section>
   `;
 }
 
@@ -1237,6 +1491,7 @@ function analysisTool(route) {
       </form>
       <div class="resume-list" id="resume-list" aria-live="polite">${resumeListMarkup()}</div>
       <div id="resume-analysis-results" aria-live="polite">${resumeAnalysisMarkup(state.resumeAnalysis)}</div>
+      ${state.user ? privateFilesVaultMarkup() : ""}
     `;
   } else if (route === "job-matching") {
     form = `
@@ -1597,6 +1852,27 @@ function safeResourceUrl(value) {
   }
 }
 
+function inlineRecommendedCoursesMarkup(courses, returnRoute = "roadmap", completedCourseIds = []) {
+  if (!Array.isArray(courses) || !courses.length) return "";
+  return `
+    <div class="topic-course-links">
+      <span class="field-hint">RECOMMENDED COURSES</span>
+      <div class="topic-course-grid">
+        ${courses.map((course) => {
+          const isCompleted = completedCourseIds.includes(course.course_id);
+          return `
+            <button type="button" class="topic-course-card${isCompleted ? " is-completed" : ""}" data-action="open-course-detail" data-course-id="${escapeHTML(course.course_id)}" data-return-route="${escapeHTML(returnRoute)}">
+              <span class="topic-course-meta">${escapeHTML(course.provider)} · ${course.is_free ? "Free" : "Paid"} · ${escapeHTML(course.format || "course")}</span>
+              <strong>${escapeHTML(course.title)}</strong>
+              <span class="topic-course-cta">${isCompleted ? "Completed ✓" : "View course details"} ${icon("arrow")}</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    </div>
+  `;
+}
+
 function resourceListMarkup(resources, completedIds = [], readOnly = false) {
   if (!resources.length) {
     return `<p class="helper-text">No verified resources are available for this section yet.</p>`;
@@ -1608,9 +1884,10 @@ function resourceListMarkup(resources, completedIds = [], readOnly = false) {
         const completed = completedIds.includes(resource.resource_id);
         return `
           <li>
-            <span class="resource-type-label">${escapeHTML(resource.resource_type.replace("_", " "))}</span>
+            <span class="resource-type-label">${escapeHTML((resource.resource_type || "resource").replace("_", " "))}</span>
             <span class="roadmap-resource-copy"><strong>${escapeHTML(resource.title)}</strong><small>${escapeHTML(resource.provider || "Verified resource")}</small></span>
-            ${href ? `<a href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">Open resource</a>` : `<span class="helper-text">Link unavailable</span>`}
+            ${resource.course_id ? `<button type="button" class="button button-quiet button-small" data-action="open-course-detail" data-course-id="${escapeHTML(resource.course_id)}" data-return-route="roadmap">Details</button>` : ""}
+            ${href ? `<a href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">Open external</a>` : `<span class="helper-text">Link unavailable</span>`}
             ${resource.resource_type === "certification" ? progressToggle("certification", resource, "Track certification", completed, readOnly) : ""}
           </li>
         `;
@@ -1620,7 +1897,7 @@ function resourceListMarkup(resources, completedIds = [], readOnly = false) {
 }
 
 function progressToggle(itemType, item, label, completed, readOnly) {
-  const itemId = item.id || item.resource_id;
+  const itemId = item.id || item.topic_id || item.resource_id;
   const isUpdating = state.roadmapUpdatingItem === itemId;
   const disabled = readOnly || Boolean(state.roadmapUpdatingItem);
   return `
@@ -1631,8 +1908,55 @@ function progressToggle(itemType, item, label, completed, readOnly) {
   `;
 }
 
-function roadmapWeekMarkup(week, readOnly) {
-  const tasks = week.daily_tasks.map((task) => `
+function roadmapStagesMarkup(stages, readOnly, completedCourseIds = []) {
+  if (!Array.isArray(stages) || !stages.length) return "";
+  return `
+    <section class="panel roadmap-stages-panel">
+      <div class="panel-heading">
+        <div>
+          <h2>Learning stages &amp; topic courses</h2>
+          <p>Work through each stage, complete exercises, and open matching verified courses for every topic</p>
+        </div>
+      </div>
+      <div class="roadmap-stage-list">
+        ${stages.map((stage, idx) => `
+          <details class="roadmap-stage-card"${idx === 0 ? " open" : ""}>
+            <summary>
+              <span class="roadmap-week-number">STAGE ${idx + 1}</span>
+              <strong>${escapeHTML(stage.title)}</strong>
+              <span class="helper-text">${(stage.topics || []).filter((t) => t.completed).length}/${(stage.topics || []).length} topics</span>
+            </summary>
+            <div class="roadmap-stage-body">
+              ${stage.description ? `<p class="helper-text">${escapeHTML(stage.description)}</p>` : ""}
+              ${(stage.topics || []).map((topic) => `
+                <article class="roadmap-topic-card">
+                  <div class="roadmap-topic-header">
+                    <div>
+                      <h4>${escapeHTML(topic.title)}</h4>
+                      ${(topic.subtopics || []).length ? `<div class="tag-row">${topic.subtopics.map((sub) => `<span class="meta-tag">${escapeHTML(sub)}</span>`).join("")}</div>` : ""}
+                    </div>
+                    ${progressToggle("topic", topic, "Mark topic complete", Boolean(topic.completed), readOnly)}
+                  </div>
+                  ${(topic.exercises || []).length ? `
+                    <div class="roadmap-topic-detail">
+                      <strong>Practical exercises</strong>
+                      <ul>${topic.exercises.map((ex) => `<li>${escapeHTML(ex)}</li>`).join("")}</ul>
+                    </div>
+                  ` : ""}
+                  ${topic.assignment ? `<p class="roadmap-topic-assignment"><strong>Assignment:</strong> ${escapeHTML(topic.assignment)}</p>` : ""}
+                  ${inlineRecommendedCoursesMarkup(topic.recommended_courses || [], "roadmap", completedCourseIds)}
+                </article>
+              `).join("")}
+            </div>
+          </details>
+        `).join("")}
+      </div>
+    </section>
+  `;
+}
+
+function roadmapWeekMarkup(week, readOnly, completedCourseIds = []) {
+  const tasks = (week.daily_tasks || []).map((task) => `
     <div class="roadmap-task-row">
       <div><span class="roadmap-day-label">Day ${task.day_in_week}</span><strong>${escapeHTML(task.title)}</strong><p>${escapeHTML(task.description)}</p><small>${task.estimated_minutes} min</small></div>
       ${progressToggle("task", task, "Mark complete", task.completed, readOnly)}
@@ -1642,15 +1966,17 @@ function roadmapWeekMarkup(week, readOnly) {
     <details class="roadmap-week">
       <summary><span class="roadmap-week-number">WEEK ${week.week_number}</span><strong>${escapeHTML(week.weekly_goal)}</strong><span class="roadmap-week-chevron" aria-hidden="true">⌄</span></summary>
       <div class="roadmap-week-content">
-        <div class="roadmap-topic-list"><strong>Learning topics</strong><div>${week.learning_topics.map((topic) => `<span>${escapeHTML(topic)}</span>`).join("")}</div></div>
-        <div class="roadmap-topic-list"><strong>Technologies</strong><div>${week.technologies.map((technology) => `<span>${escapeHTML(technology)}</span>`).join("")}</div></div>
+        <div class="roadmap-topic-list"><strong>Learning topics</strong><div>${(week.learning_topics || []).map((topic) => `<span>${escapeHTML(topic)}</span>`).join("")}</div></div>
+        <div class="roadmap-topic-list"><strong>Technologies</strong><div>${(week.technologies || []).map((technology) => `<span>${escapeHTML(technology)}</span>`).join("")}</div></div>
         <section class="roadmap-subsection"><h4>Daily tasks</h4>${tasks}</section>
-        <section class="roadmap-subsection"><div class="roadmap-track-row"><div><h4>Practical assignment</h4><strong>${escapeHTML(week.practical_assignment.title)}</strong><p>${escapeHTML(week.practical_assignment.instructions)}</p><small>Deliverable: ${escapeHTML(week.practical_assignment.deliverable)}</small></div>${progressToggle("assignment", week.practical_assignment, "Mark assignment complete", week.practical_assignment.completed, readOnly)}</div></section>
+        ${week.practical_assignment ? `<section class="roadmap-subsection"><div class="roadmap-track-row"><div><h4>Practical assignment</h4><strong>${escapeHTML(week.practical_assignment.title)}</strong><p>${escapeHTML(week.practical_assignment.instructions)}</p><small>Deliverable: ${escapeHTML(week.practical_assignment.deliverable)}</small></div>${progressToggle("assignment", week.practical_assignment, "Mark assignment complete", week.practical_assignment.completed, readOnly)}</div></section>` : ""}
         <div class="roadmap-check-grid">
-          <section class="roadmap-mini-card"><h4>Milestone</h4><strong>${escapeHTML(week.milestone.title)}</strong><p>${escapeHTML(week.milestone.evidence)}</p>${progressToggle("milestone", week.milestone, "Mark milestone complete", week.milestone.completed, readOnly)}</section>
-          <section class="roadmap-mini-card"><h4>Assessment</h4><strong>${escapeHTML(week.assessment.title)}</strong><p>${escapeHTML(week.assessment.instructions)}</p><ul>${week.assessment.success_criteria.map((criterion) => `<li>${escapeHTML(criterion)}</li>`).join("")}</ul>${progressToggle("assessment", week.assessment, "Mark assessment complete", week.assessment.completed, readOnly)}</section>
+          ${week.milestone ? `<section class="roadmap-mini-card"><h4>Milestone</h4><strong>${escapeHTML(week.milestone.title)}</strong><p>${escapeHTML(week.milestone.evidence)}</p>${progressToggle("milestone", week.milestone, "Mark milestone complete", week.milestone.completed, readOnly)}</section>` : ""}
+          ${week.assessment ? `<section class="roadmap-mini-card"><h4>Assessment</h4><strong>${escapeHTML(week.assessment.title)}</strong><p>${escapeHTML(week.assessment.instructions)}</p><ul>${(week.assessment.success_criteria || []).map((criterion) => `<li>${escapeHTML(criterion)}</li>`).join("")}</ul>${progressToggle("assessment", week.assessment, "Mark assessment complete", week.assessment.completed, readOnly)}</section>` : ""}
         </div>
-        <section class="roadmap-subsection"><h4>Verified learning resources</h4>${resourceListMarkup(week.learning_resources, [], readOnly)}</section>
+        ${(week.recommended_courses || []).length
+          ? inlineRecommendedCoursesMarkup(week.recommended_courses, "roadmap", completedCourseIds)
+          : `<section class="roadmap-subsection"><h4>Verified learning resources</h4>${resourceListMarkup(week.learning_resources || [], [], readOnly)}</section>`}
       </div>
     </details>
   `;
@@ -1658,42 +1984,77 @@ function roadmapWeekMarkup(week, readOnly) {
 
 function roadmapDetailsMarkup(roadmap) {
   if (!roadmap) {
-    return `<div class="empty-state"><span class="empty-icon">${icon("route")}</span><h3>No roadmap selected</h3><p>Generate a plan or choose one from your saved roadmaps.</p></div>`;
+    return `<div class="empty-state"><span class="empty-icon">${icon("route")}</span><h3>No roadmap selected</h3><p>Start one of the 16 curated learning paths, generate a personalized roadmap, or select one from your saved history.</p><div class="inline-actions"><button type="button" class="button button-primary button-small" data-action="switch-roadmap-tab" data-tab="explore">Explore 16 paths</button><button type="button" class="button button-secondary button-small" data-action="switch-roadmap-tab" data-tab="ai-generator">AI roadmap generator</button></div></div>`;
   }
-  const readOnly = roadmap.status === "superseded";
-  const completedCertifications = roadmap.progress.completed_certification_ids || [];
-  const projectMarkup = roadmap.projects.map((project) => `
+  const readOnly = roadmap.status === "superseded" || roadmap.status === "archived";
+  const completedCertifications = roadmap.progress?.completed_certification_ids || [];
+  const completedCourseIds = roadmap.progress?.completed_course_ids || [];
+  const sourceLabel = roadmap.generation_source === "gemini"
+    ? `Gemini AI (${roadmap.generation_model || "gemini"})`
+    : roadmap.generation_source === "predefined"
+      ? "Curated CareerGo Path"
+      : "Deterministic Structured Planner";
+  const projectMarkup = (roadmap.projects || []).map((project) => `
     <article class="roadmap-project-card">
-      <div><span class="roadmap-day-label">WEEKS ${project.week_start}–${project.week_end}</span><h3>${escapeHTML(project.title)}</h3><p>${escapeHTML(project.description)}</p><small>Skills: ${project.skills_practiced.map(escapeHTML).join(", ")}</small></div>
+      <div><span class="roadmap-day-label">WEEKS ${project.week_start}–${project.week_end}</span><h3>${escapeHTML(project.title)}</h3><p>${escapeHTML(project.description)}</p><small>Skills: ${(project.skills_practiced || []).map(escapeHTML).join(", ")}</small></div>
       ${progressToggle("project", project, "Mark project complete", project.completed, readOnly)}
     </article>
   `).join("");
+  const gap = roadmap.skill_gap_analysis;
   return `
     <section class="panel roadmap-summary-panel">
       <div class="roadmap-summary-top">
-        <div><span class="page-eyebrow">${escapeHTML(roadmap.duration_label)} · ${escapeHTML(roadmap.status)}</span><h2>${escapeHTML(roadmap.career_path)}</h2><p>${escapeHTML(roadmap.overview)}</p></div>
-        <strong class="roadmap-progress-percent">${roadmap.progress.percentage}%</strong>
+        <div>
+          <span class="page-eyebrow">${escapeHTML(roadmap.duration_label)} · ${escapeHTML(roadmap.status)} · ${escapeHTML(sourceLabel)}</span>
+          <h2>${escapeHTML(roadmap.career_path)}</h2>
+          <p>${escapeHTML(roadmap.overview)}</p>
+        </div>
+        <strong class="roadmap-progress-percent">${roadmap.progress?.percentage ?? 0}%</strong>
       </div>
-      <div class="roadmap-progress-track" role="progressbar" aria-label="Roadmap progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${roadmap.progress.percentage}"><span style="width:${roadmap.progress.percentage}%"></span></div>
-      <p class="helper-text">${roadmap.progress.completed_items} of ${roadmap.progress.total_items} learning activities complete · ${roadmap.weekly_study_hours} study hours per week</p>
-      ${readOnly ? `<p class="helper-text">This plan was replaced by a newer version. Its progress history remains available.</p>` : `
+      ${roadmap.generation_notice ? `<div class="service-notice" role="status"><div><strong>Deterministic fallback notice</strong><p>${escapeHTML(roadmap.generation_notice)}</p></div></div>` : ""}
+      <div class="roadmap-progress-track" role="progressbar" aria-label="Roadmap progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${roadmap.progress?.percentage ?? 0}"><span style="width:${roadmap.progress?.percentage ?? 0}%"></span></div>
+      <div class="roadmap-meta-footer">
+        <p class="helper-text">${roadmap.progress?.completed_items ?? 0} of ${roadmap.progress?.total_items ?? 0} learning activities complete · ${roadmap.weekly_study_hours} study hours/week${roadmap.difficulty ? ` · ${escapeHTML(roadmap.difficulty)}` : ""}</p>
+        <div class="inline-actions">
+          ${roadmap.status === "archived"
+            ? `<button type="button" class="button button-secondary button-small" data-action="reactivate-roadmap" data-roadmap-id="${escapeHTML(roadmap.roadmap_id)}">Restore active</button>`
+            : roadmap.status !== "superseded"
+              ? `<button type="button" class="button button-quiet button-small" data-action="archive-roadmap" data-roadmap-id="${escapeHTML(roadmap.roadmap_id)}">Archive</button>`
+              : ""}
+          <button type="button" class="button button-quiet button-small button-danger-text" data-action="confirm-delete-roadmap" data-roadmap-id="${escapeHTML(roadmap.roadmap_id)}">Delete</button>
+        </div>
+      </div>
+      ${(roadmap.prerequisites || []).length ? `<p class="helper-text"><strong>Prerequisites:</strong> ${roadmap.prerequisites.map(escapeHTML).join(" · ")}</p>` : ""}
+      ${gap ? `
+        <div class="roadmap-gap-box">
+          <strong>Skill gap analysis</strong>
+          <p>${escapeHTML(gap.summary || "")}</p>
+          <div class="career-result-columns">
+            <div><small class="field-hint">CURRENT STRENGTHS</small><p>${escapeHTML((gap.current_strengths || []).join(", ") || "Starting from fundamentals")}</p></div>
+            <div><small class="field-hint">PRIORITY GAPS</small><p>${escapeHTML((gap.priority_gaps || []).join(", ") || "All core skills covered")}</p></div>
+          </div>
+        </div>
+      ` : ""}
+      ${readOnly ? `<p class="helper-text">This roadmap is ${escapeHTML(roadmap.status)}. Restore it to active to update progress.</p>` : `
         <details class="roadmap-regenerate">
           <summary>Regenerate based on my progress</summary>
           <form class="feature-form" data-roadmap-regenerate-form data-roadmap-id="${escapeHTML(roadmap.roadmap_id)}">
             <label for="roadmap-focus-notes">What should the next version focus on? <span class="field-hint">Optional</span></label>
             <textarea id="roadmap-focus-notes" name="focus_notes" rows="3" maxlength="1000" placeholder="Add updated goals or areas you want to emphasize…">${escapeHTML(state.roadmapFocusNotes)}</textarea>
-            <small class="helper-text">Completed tasks, projects, and milestones are included as context. The previous roadmap is preserved.</small>
+            <small class="helper-text">Completed tasks, projects, and milestones are preserved in your history.</small>
             <button type="submit" class="button button-secondary"${state.roadmapRegenerating ? " disabled" : ""}>${state.roadmapRegenerating ? "Regenerating…" : "Create revised roadmap"}</button>
             <p class="form-feedback" role="status" data-regenerate-feedback></p>
           </form>
         </details>
       `}
     </section>
+    ${roadmapStagesMarkup(roadmap.stages || [], readOnly, completedCourseIds)}
     <section class="panel roadmap-projects-panel"><div class="panel-heading"><div><h2>Practical projects</h2><p>Build and document real portfolio work</p></div></div><div class="roadmap-project-grid">${projectMarkup}</div></section>
-    ${roadmap.certifications.length ? `<section class="panel roadmap-certifications"><div class="panel-heading"><div><h2>Verified certifications</h2><p>Only curated resources are shown here</p></div></div>${resourceListMarkup(roadmap.certifications, completedCertifications, readOnly)}</section>` : ""}
+    ${(roadmap.recommended_courses || []).length ? `<section class="panel"><div class="panel-heading"><div><h2>Recommended courses for this path</h2><p>Verified tutorials, structured courses, and official docs</p></div><button type="button" class="button button-quiet button-small" data-route="courses">All courses</button></div>${inlineRecommendedCoursesMarkup(roadmap.recommended_courses, "roadmap", completedCourseIds)}</section>` : ""}
+    ${(roadmap.certifications || []).length ? `<section class="panel roadmap-certifications"><div class="panel-heading"><div><h2>Verified certifications</h2><p>Only curated resources are shown here</p></div></div>${resourceListMarkup(roadmap.certifications, completedCertifications, readOnly)}</section>` : ""}
     <section class="roadmap-weeks-section">
-      <div class="panel-heading"><div><h2>Weekly roadmap</h2><p>${roadmap.weekly_plans.length} weekly goals · ${roadmap.duration_days} days</p></div></div>
-      ${roadmap.weekly_plans.map((week) => roadmapWeekMarkup(week, readOnly)).join("")}
+      <div class="panel-heading"><div><h2>Weekly roadmap</h2><p>${(roadmap.weekly_plans || []).length} weekly goals · ${roadmap.duration_days} days</p></div></div>
+      ${(roadmap.weekly_plans || []).map((week) => roadmapWeekMarkup(week, readOnly, completedCourseIds)).join("")}
     </section>
   `;
 }
@@ -1705,19 +2066,158 @@ function roadmapHistoryMarkup() {
   if (state.roadmapsError) {
     return `<div class="empty-state"><h3>Roadmaps could not be loaded</h3><p>${escapeHTML(state.roadmapsError)}</p><button class="button button-secondary" type="button" data-action="retry-roadmaps">Try again</button></div>`;
   }
-  if (!state.roadmaps.length) {
-    return `<div class="empty-state"><span class="empty-icon">${icon("route")}</span><h3>No saved roadmaps yet</h3><p>Your generated plans will be private to your account and appear here.</p></div>`;
+  const filter = state.roadmapStatusFilter || "all";
+  const visible = filter === "all"
+    ? state.roadmaps
+    : state.roadmaps.filter((rm) => rm.status === filter);
+  const filterControls = `
+    <div class="filter-pills">
+      ${[["all", "All"], ["active", "Active"], ["completed", "Completed"], ["archived", "Archived"]].map(([val, label]) => `
+        <button type="button" class="filter-pill${filter === val ? " is-active" : ""}" data-action="filter-roadmap-status" data-status="${val}">${label}</button>
+      `).join("")}
+    </div>
+  `;
+  if (!visible.length) {
+    return `${filterControls}<div class="empty-state"><span class="empty-icon">${icon("route")}</span><h3>No ${filter === "all" ? "saved" : escapeHTML(filter)} roadmaps</h3><p>Start a curated path or create an AI-personalized roadmap.</p></div>`;
   }
   return `
+    ${filterControls}
     <div class="roadmap-history-list">
-      ${state.roadmaps.map((roadmap) => `
+      ${visible.map((roadmap) => `
         <button type="button" class="roadmap-history-item${state.selectedRoadmapId === roadmap.roadmap_id ? " is-selected" : ""}" data-action="select-roadmap" data-roadmap-id="${escapeHTML(roadmap.roadmap_id)}">
           <span class="roadmap-history-icon">${icon("route")}</span>
-          <span class="roadmap-history-copy"><strong>${escapeHTML(roadmap.career_path)}</strong><small>${escapeHTML(roadmap.duration_label)} · ${roadmap.progress.percentage}% complete</small></span>
+          <span class="roadmap-history-copy"><strong>${escapeHTML(roadmap.career_path)}</strong><small>${escapeHTML(roadmap.duration_label)} · ${roadmap.progress?.percentage ?? 0}% complete</small></span>
           <span class="status-chip">${escapeHTML(roadmap.status)}</span>
         </button>
       `).join("")}
     </div>
+  `;
+}
+
+function roadmapCatalogPreviewMarkup(pathDef) {
+  if (!pathDef) return "";
+  const isStarting = state.roadmapStartingPathId === pathDef.path_id;
+  return `
+    <section class="panel catalog-preview-panel">
+      <div class="panel-heading">
+        <div>
+          <span class="page-eyebrow">${escapeHTML(pathDef.category)} · ${escapeHTML(pathDef.difficulty)} · ${escapeHTML(pathDef.estimated_duration)}</span>
+          <h2>${escapeHTML(pathDef.title)}</h2>
+          <p>${escapeHTML(pathDef.overview)}</p>
+        </div>
+        <div class="inline-actions">
+          <button type="button" class="button button-primary" data-action="start-catalog-roadmap" data-path-id="${escapeHTML(pathDef.path_id)}"${isStarting ? " disabled" : ""}>${isStarting ? "Starting…" : "Start this roadmap"} ${icon("arrow")}</button>
+          <button type="button" class="button button-quiet button-small" data-action="close-catalog-preview">Close</button>
+        </div>
+      </div>
+      <div class="catalog-preview-meta">
+        <div><strong>Prerequisites</strong><p>${(pathDef.prerequisites || []).map(escapeHTML).join(" · ")}</p></div>
+        <div><strong>Technologies</strong><div class="tag-row">${(pathDef.technologies || []).map((t) => `<span class="meta-tag">${escapeHTML(t)}</span>`).join("")}</div></div>
+      </div>
+      <div class="roadmap-stage-list">
+        ${(pathDef.stages || []).map((stage, idx) => `
+          <details class="roadmap-stage-card"${idx === 0 ? " open" : ""}>
+            <summary><span class="roadmap-week-number">STAGE ${idx + 1}</span><strong>${escapeHTML(stage.title)}</strong><span class="helper-text">${(stage.topics || []).length} topics</span></summary>
+            <div class="roadmap-stage-body">
+              <p class="helper-text">${escapeHTML(stage.description)}</p>
+              ${(stage.topics || []).map((topic) => `
+                <article class="roadmap-topic-card">
+                  <h4>${escapeHTML(topic.title)}</h4>
+                  <div class="tag-row">${(topic.subtopics || []).map((sub) => `<span class="meta-tag">${escapeHTML(sub)}</span>`).join("")}</div>
+                  ${(topic.exercises || []).length ? `<div class="roadmap-topic-detail"><strong>Practical exercises</strong><ul>${topic.exercises.map((ex) => `<li>${escapeHTML(ex)}</li>`).join("")}</ul></div>` : ""}
+                  <p class="roadmap-topic-assignment"><strong>Assignment:</strong> ${escapeHTML(topic.assignment)}</p>
+                  ${inlineRecommendedCoursesMarkup(topic.recommended_courses || [], "roadmap")}
+                </article>
+              `).join("")}
+            </div>
+          </details>
+        `).join("")}
+      </div>
+      <div class="career-result-columns catalog-bottom-grid">
+        <div>
+          <h3>Projects</h3>
+          <ul class="career-result-list">${(pathDef.projects || []).map((p) => `<li><strong>${escapeHTML(p.title)}</strong> — ${escapeHTML(p.description)}</li>`).join("")}</ul>
+        </div>
+        <div>
+          <h3>Milestones</h3>
+          <ul class="career-result-list">${(pathDef.milestones || []).map((m) => `<li><strong>${escapeHTML(m.title)}</strong> — ${escapeHTML(m.evidence)}</li>`).join("")}</ul>
+        </div>
+      </div>
+    </section>
+  `;
+}
+
+function roadmapExploreMarkup() {
+  if (state.roadmapCatalogLoading && !state.roadmapCatalog.length) {
+    return `<div class="loading-state"><span class="loading-spinner" aria-hidden="true"></span><span>Loading curated learning roadmaps…</span></div>`;
+  }
+  if (state.roadmapCatalogError) {
+    return `<div class="empty-state"><h3>Could not load learning paths</h3><p>${escapeHTML(state.roadmapCatalogError)}</p><button type="button" class="button button-secondary" data-action="retry-roadmap-catalog">Try again</button></div>`;
+  }
+  const f = state.roadmapCatalogFilters;
+  const meta = state.roadmapCatalogMeta;
+  const filtered = state.roadmapCatalog.filter((item) => {
+    if (f.q) {
+      const q = f.q.toLowerCase();
+      const hay = [item.title, item.category, item.overview, ...(item.technologies || []), ...(item.core_skills || [])].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (f.category !== "all" && item.category !== f.category) return false;
+    if (f.difficulty !== "all" && item.difficulty !== f.difficulty) return false;
+    if (f.technology !== "all" && !(item.technologies || []).includes(f.technology)) return false;
+    return true;
+  });
+  const previewPath = state.previewCatalogPathId
+    ? state.roadmapCatalog.find((p) => p.path_id === state.previewCatalogPathId)
+    : null;
+
+  return `
+    ${previewPath ? roadmapCatalogPreviewMarkup(previewPath) : ""}
+    <section class="panel filter-panel">
+      <div class="catalog-filter-bar">
+        <label class="search-control">${icon("search")}<input type="search" id="roadmap-catalog-search" value="${escapeHTML(f.q)}" placeholder="Search 16 career paths, skills, or tools…"></label>
+        <select id="roadmap-catalog-category" aria-label="Filter by category">
+          <option value="all">All categories</option>
+          ${(meta.categories || []).map((cat) => `<option value="${escapeHTML(cat)}"${f.category === cat ? " selected" : ""}>${escapeHTML(cat)}</option>`).join("")}
+        </select>
+        <select id="roadmap-catalog-difficulty" aria-label="Filter by difficulty">
+          <option value="all">All difficulties</option>
+          ${(meta.difficulties || []).map((diff) => `<option value="${escapeHTML(diff)}"${f.difficulty === diff ? " selected" : ""}>${escapeHTML(diff)}</option>`).join("")}
+        </select>
+        <select id="roadmap-catalog-technology" aria-label="Filter by technology">
+          <option value="all">All technologies</option>
+          ${(meta.technologies || []).map((tech) => `<option value="${escapeHTML(tech)}"${f.technology === tech ? " selected" : ""}>${escapeHTML(tech)}</option>`).join("")}
+        </select>
+        ${(f.q || f.category !== "all" || f.difficulty !== "all" || f.technology !== "all")
+          ? `<button type="button" class="button button-quiet button-small" data-action="reset-roadmap-filters">Reset</button>`
+          : ""}
+      </div>
+      <p class="helper-text">Showing ${filtered.length} of ${state.roadmapCatalog.length} curated learning roadmaps.</p>
+    </section>
+    ${filtered.length ? `
+      <div class="catalog-card-grid">
+        ${filtered.map((pathItem) => {
+          const isStarting = state.roadmapStartingPathId === pathItem.path_id;
+          const topicCount = (pathItem.stages || []).reduce((sum, s) => sum + (s.topics || []).length, 0);
+          return `
+            <article class="panel catalog-card">
+              <div class="catalog-card-top">
+                <span class="meta-tag meta-tag-accent">${escapeHTML(pathItem.category)}</span>
+                <span class="status-chip">${escapeHTML(pathItem.difficulty)}</span>
+              </div>
+              <h3>${escapeHTML(pathItem.title)}</h3>
+              <p class="catalog-card-overview">${escapeHTML(pathItem.overview)}</p>
+              <div class="tag-row">${(pathItem.technologies || []).slice(0, 5).map((tech) => `<span class="meta-tag">${escapeHTML(tech)}</span>`).join("")}</div>
+              <small class="helper-text">${escapeHTML(pathItem.estimated_duration)} · ${(pathItem.stages || []).length} stages · ${topicCount} topics · ${(pathItem.recommended_courses || []).length} courses</small>
+              <div class="catalog-card-actions">
+                <button type="button" class="button button-secondary button-small" data-action="preview-catalog-path" data-path-id="${escapeHTML(pathItem.path_id)}">Inspect path</button>
+                <button type="button" class="button button-primary button-small" data-action="start-catalog-roadmap" data-path-id="${escapeHTML(pathItem.path_id)}"${isStarting ? " disabled" : ""}>${isStarting ? "Starting…" : "Start roadmap"}</button>
+              </div>
+            </article>
+          `;
+        }).join("")}
+      </div>
+    ` : `<div class="empty-state"><h3>No roadmaps match your filters</h3><p>Try clearing one or more filters to browse all 16 paths.</p><button type="button" class="button button-secondary" data-action="reset-roadmap-filters">Clear filters</button></div>`}
   `;
 }
 
@@ -1726,27 +2226,219 @@ function roadmapScreen() {
     (roadmap) => roadmap.roadmap_id === state.selectedRoadmapId
   );
   const customDuration = state.roadmapDuration === "custom";
+  const tab = state.roadmapTab || "explore";
+  const profile = state.profile || {};
+  const defaultEdu = state.roadmapEducation || (profile.degree ? `${profile.degree} in ${profile.department || ""}`.trim() : "");
+  const defaultInterests = state.roadmapInterests || profile.interests || "";
+  const pathOptions = state.roadmapCatalog.length
+    ? state.roadmapCatalog.map((p) => `<option value="${escapeHTML(p.title)}"${state.roadmapTargetJob === p.title ? " selected" : ""}>${escapeHTML(p.title)}</option>`).join("")
+    : careerDomainOptions(state.roadmapCareer);
+
   return `
-    ${pageHeader("roadmap", `<button type="button" class="button button-secondary" data-route="skills">${icon("chart")} Analyze skill gaps</button>`)}
-    <section class="panel roadmap-form-panel">
-      <div class="panel-heading"><div><h2>Create a personalized roadmap</h2><p>Plans are generated from your current skills, study time, career target, and progress.</p></div><span class="feature-index">01</span></div>
-      <form class="feature-form" data-roadmap-form>
-        <div class="form-grid">
-          <div><label for="roadmap-career">Target career</label><select id="roadmap-career" name="career_domain" required>${careerDomainOptions(state.roadmapCareer)}</select></div>
-          <div><label for="roadmap-duration">Plan duration</label><select id="roadmap-duration" name="duration" required>${roadmapDurations.map(([value, label]) => `<option value="${value}"${state.roadmapDuration === value ? " selected" : ""}>${label}</option>`).join("")}</select></div>
-          <div id="custom-duration-field"${customDuration ? "" : " hidden"}><label for="roadmap-custom-days">Custom duration in days</label><input id="roadmap-custom-days" name="custom_duration_days" type="number" min="7" max="365" value="${state.customDurationDays}"${customDuration ? " required" : ""}></div>
-          <div><label for="roadmap-study-hours">Study hours per week</label><input id="roadmap-study-hours" name="study_hours_per_week" type="number" min="2" max="40" value="${state.weeklyStudyHours}" required></div>
-          <div class="field-span"><label for="roadmap-current-skills">Current skills and proficiency</label><textarea id="roadmap-current-skills" name="current_skills" rows="4" maxlength="6000" placeholder="Python: beginner&#10;Git: intermediate">${escapeHTML(state.currentSkillsText)}</textarea><small class="helper-text">Use one skill per line: Name: beginner, intermediate, or advanced.</small></div>
-          <div class="field-span"><label for="roadmap-focus">Goals or schedule context <span class="field-hint">Optional</span></label><textarea id="roadmap-focus" name="focus_notes" rows="3" maxlength="1000" placeholder="Add your preferred learning focus or constraints…">${escapeHTML(state.roadmapFocusNotes)}</textarea></div>
-        </div>
-        <div class="form-actions"><span class="helper-text">Roadmap tasks and progress are saved to your private account.</span><button class="button button-primary" type="submit"${state.roadmapCreating ? " disabled" : ""}>${state.roadmapCreating ? "Generating plan…" : "Generate roadmap"} ${icon("arrow")}</button></div>
-        <p class="form-feedback" role="status" data-roadmap-feedback></p>
-      </form>
-    </section>
-    <div class="roadmap-workspace">
-      <aside class="panel roadmap-history-panel"><div class="panel-heading"><div><h2>Saved roadmaps</h2><p>Your recent plans and revisions</p></div></div>${roadmapHistoryMarkup()}</aside>
-      <div class="roadmap-detail-column">${roadmapDetailsMarkup(selectedRoadmap)}</div>
+    ${pageHeader("roadmap", `<div class="inline-actions"><button type="button" class="button button-secondary button-small" data-route="courses">${icon("book")} Courses</button><button type="button" class="button button-secondary button-small" data-route="skills">${icon("chart")} Skill gaps</button></div>`)}
+    <div class="module-tabs" role="tablist" aria-label="Roadmap views">
+      <button type="button" role="tab" aria-selected="${tab === "explore"}" class="module-tab${tab === "explore" ? " is-active" : ""}" data-action="switch-roadmap-tab" data-tab="explore">Explore 16 paths (${state.roadmapCatalog.length || 16})</button>
+      <button type="button" role="tab" aria-selected="${tab === "ai-generator"}" class="module-tab${tab === "ai-generator" ? " is-active" : ""}" data-action="switch-roadmap-tab" data-tab="ai-generator">AI roadmap generator</button>
+      <button type="button" role="tab" aria-selected="${tab === "my-roadmaps"}" class="module-tab${tab === "my-roadmaps" ? " is-active" : ""}" data-action="switch-roadmap-tab" data-tab="my-roadmaps">My saved roadmaps (${state.roadmaps.length})</button>
     </div>
+
+    ${tab === "explore" ? roadmapExploreMarkup() : ""}
+
+    ${tab === "ai-generator" ? `
+      <section class="panel roadmap-form-panel">
+        <div class="panel-heading"><div><h2>Generate a personalized AI roadmap</h2><p>Powered by Gemini when configured, with verified course recommendations and transparent deterministic fallback if AI is offline.</p></div><span class="feature-index">AI</span></div>
+        <form class="feature-form" data-roadmap-form>
+          <div class="form-grid">
+            <div><label for="roadmap-target-job">Target role / path</label><select id="roadmap-target-job" name="target_job" required>${pathOptions}</select></div>
+            <div><label for="roadmap-career">Career domain</label><select id="roadmap-career" name="career_domain" required>${careerDomainOptions(state.roadmapCareer)}</select></div>
+            <div><label for="roadmap-duration">Plan duration</label><select id="roadmap-duration" name="duration" required>${roadmapDurations.map(([value, label]) => `<option value="${value}"${state.roadmapDuration === value ? " selected" : ""}>${label}</option>`).join("")}</select></div>
+            <div id="custom-duration-field"${customDuration ? "" : " hidden"}><label for="roadmap-custom-days">Custom duration in days</label><input id="roadmap-custom-days" name="custom_duration_days" type="number" min="7" max="365" value="${state.customDurationDays}"${customDuration ? " required" : ""}></div>
+            <div><label for="roadmap-study-hours">Weekly learning hours</label><input id="roadmap-study-hours" name="study_hours_per_week" type="number" min="2" max="40" value="${state.weeklyStudyHours}" required></div>
+            <div><label for="roadmap-education">Education <span class="field-hint">Optional</span></label><input id="roadmap-education" name="education" maxlength="200" value="${escapeHTML(defaultEdu)}" placeholder="e.g. B.Tech Computer Science, 3rd Year"></div>
+            <div><label for="roadmap-experience">Experience <span class="field-hint">Optional</span></label><input id="roadmap-experience" name="experience" maxlength="300" value="${escapeHTML(state.roadmapExperience)}" placeholder="e.g. Academic projects, 1 summer internship"></div>
+            <div class="field-span"><label for="roadmap-interests">Career interests <span class="field-hint">Optional; comma separated</span></label><input id="roadmap-interests" name="career_interests" maxlength="400" value="${escapeHTML(defaultInterests)}" placeholder="e.g. Backend APIs, Cloud security, Applied AI"></div>
+            <div class="field-span"><label for="roadmap-current-skills">Current technical skills &amp; proficiency</label><textarea id="roadmap-current-skills" name="current_skills" rows="4" maxlength="6000" placeholder="Python: beginner&#10;SQL: intermediate&#10;Git: beginner">${escapeHTML(state.currentSkillsText)}</textarea><small class="helper-text">Use one skill per line: Name: beginner, intermediate, or advanced.</small></div>
+            <div class="field-span"><label for="roadmap-focus">Goals or schedule constraints <span class="field-hint">Optional</span></label><textarea id="roadmap-focus" name="focus_notes" rows="3" maxlength="1000" placeholder="e.g. Preparing for campus placements in 3 months, prefer hands-on projects…">${escapeHTML(state.roadmapFocusNotes)}</textarea></div>
+          </div>
+          <div class="form-actions"><span class="helper-text">Saved privately to your account with verified course recommendations.</span><button class="button button-primary" type="submit"${state.roadmapCreating ? " disabled" : ""}>${state.roadmapCreating ? "Generating roadmap…" : "Generate personalized roadmap"} ${icon("spark")}</button></div>
+          <p class="form-feedback" role="status" data-roadmap-feedback></p>
+        </form>
+      </section>
+    ` : ""}
+
+    ${tab === "my-roadmaps" ? `
+      <div class="roadmap-workspace">
+        <aside class="panel roadmap-history-panel"><div class="panel-heading"><div><h2>Saved roadmaps</h2><p>Your active, completed, and archived plans</p></div></div>${roadmapHistoryMarkup()}</aside>
+        <div class="roadmap-detail-column">${roadmapDetailsMarkup(selectedRoadmap)}</div>
+      </div>
+    ` : ""}
+  `;
+}
+
+function courseDetailPanelMarkup(course) {
+  if (state.selectedCourseLoading) {
+    return `<section class="panel course-detail-panel"><div class="loading-state"><span class="loading-spinner" aria-hidden="true"></span><span>Loading course details…</span></div></section>`;
+  }
+  if (!course) return "";
+  const userState = course.user_state || {};
+  const href = safeResourceUrl(course.url);
+  const busy = state.courseActionBusyId === course.course_id;
+  return `
+    <section class="panel course-detail-panel">
+      <div class="course-detail-header">
+        <div>
+          <div class="tag-row">
+            <span class="meta-tag meta-tag-accent">${escapeHTML(course.category)}</span>
+            <span class="meta-tag">${course.is_free ? "Free" : "Paid"}</span>
+            <span class="meta-tag">${escapeHTML(course.difficulty)}</span>
+            <span class="meta-tag">${escapeHTML(course.format || "course")}</span>
+          </div>
+          <h2>${escapeHTML(course.title)}</h2>
+          <p class="helper-text">Provider: <strong>${escapeHTML(course.provider)}</strong> · Duration: <strong>${escapeHTML(course.duration)}</strong></p>
+        </div>
+        <div class="inline-actions">
+          ${state.courseReturnRoute === "roadmap"
+            ? `<button type="button" class="button button-secondary button-small" data-action="back-to-roadmap-from-course">← Back to roadmap</button>`
+            : state.courseReturnRoute === "dashboard"
+              ? `<button type="button" class="button button-secondary button-small" data-route="dashboard">← Back to dashboard</button>`
+              : ""}
+          <button type="button" class="button button-quiet button-small" data-action="close-course-detail">Close</button>
+        </div>
+      </div>
+      <p class="course-detail-desc">${escapeHTML(course.description)}</p>
+      <div class="course-detail-actions">
+        <button type="button" class="button ${userState.saved ? "button-secondary" : "button-quiet"}" data-action="toggle-save-course" data-course-id="${escapeHTML(course.course_id)}" data-saved="${Boolean(userState.saved)}"${busy ? " disabled" : ""}>${userState.saved ? "Saved ✓" : "Save course"}</button>
+        <button type="button" class="button ${userState.status === "in_progress" ? "button-primary" : "button-secondary"}" data-action="set-course-progress" data-course-id="${escapeHTML(course.course_id)}" data-status="in_progress"${busy ? " disabled" : ""}>${userState.status === "in_progress" ? "In progress ✓" : "Start learning"}</button>
+        <button type="button" class="button ${userState.status === "completed" ? "button-primary" : "button-secondary"}" data-action="set-course-progress" data-course-id="${escapeHTML(course.course_id)}" data-status="completed"${busy ? " disabled" : ""}>${userState.status === "completed" ? "Completed ✓" : "Mark completed"}</button>
+        ${href ? `<a class="button button-primary" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">Open on ${escapeHTML(course.provider)} ${icon("arrow")}</a>` : ""}
+      </div>
+      <div class="career-result-columns course-detail-meta">
+        <div>
+          <strong>Skills covered</strong>
+          <div class="tag-row">${(course.skills_covered || []).map((skill) => `<span class="meta-tag">${escapeHTML(skill)}</span>`).join("")}</div>
+        </div>
+        <div>
+          <strong>Prerequisites</strong>
+          <ul class="career-result-list">${(course.prerequisites || []).map((pre) => `<li>${escapeHTML(pre)}</li>`).join("")}</ul>
+        </div>
+      </div>
+      ${(course.related_roadmaps || []).length ? `
+        <div class="course-related-roadmaps">
+          <strong>Connected learning roadmaps</strong>
+          <div class="course-related-grid">
+            ${course.related_roadmaps.map((rm) => `
+              <button type="button" class="topic-course-card" data-action="open-roadmap-path-from-course" data-path-id="${escapeHTML(rm.path_id)}">
+                <span class="topic-course-meta">${escapeHTML(rm.category)} · ${escapeHTML(rm.difficulty)}</span>
+                <strong>${escapeHTML(rm.title)}</strong>
+                <span class="topic-course-cta">Inspect roadmap ${icon("arrow")}</span>
+              </button>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+    </section>
+  `;
+}
+
+function coursesScreen() {
+  const f = state.coursesFilters;
+  const meta = state.coursesMeta;
+  const filtered = state.courses.filter((course) => {
+    if (f.state === "saved" && !course.user_state?.saved) return false;
+    if (f.state === "in_progress" && course.user_state?.status !== "in_progress") return false;
+    if (f.state === "completed" && course.user_state?.status !== "completed") return false;
+    if (f.q) {
+      const q = f.q.toLowerCase();
+      const hay = [course.title, course.provider, course.description, course.category, ...(course.skills_covered || [])].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    if (f.category !== "all" && course.category !== f.category) return false;
+    if (f.difficulty !== "all" && course.difficulty !== f.difficulty) return false;
+    if (f.pricing === "free" && !course.is_free) return false;
+    if (f.pricing === "paid" && course.is_free) return false;
+    if (f.provider !== "all" && course.provider !== f.provider) return false;
+    return true;
+  });
+
+  const savedCount = state.courses.filter((c) => c.user_state?.saved).length;
+  const inProgressCount = state.courses.filter((c) => c.user_state?.status === "in_progress").length;
+  const completedCount = state.courses.filter((c) => c.user_state?.status === "completed").length;
+
+  return `
+    ${pageHeader("courses", `<button type="button" class="button button-secondary button-small" data-route="roadmap">${icon("route")} Open roadmaps</button>`)}
+
+    ${courseDetailPanelMarkup(state.selectedCourseDetail)}
+
+    <div class="module-tabs" role="tablist" aria-label="Course state filter">
+      <button type="button" class="module-tab${f.state === "all" ? " is-active" : ""}" data-action="filter-courses-state" data-state="all">All courses (${state.courses.length})</button>
+      <button type="button" class="module-tab${f.state === "saved" ? " is-active" : ""}" data-action="filter-courses-state" data-state="saved">Saved (${savedCount})</button>
+      <button type="button" class="module-tab${f.state === "in_progress" ? " is-active" : ""}" data-action="filter-courses-state" data-state="in_progress">In progress (${inProgressCount})</button>
+      <button type="button" class="module-tab${f.state === "completed" ? " is-active" : ""}" data-action="filter-courses-state" data-state="completed">Completed (${completedCount})</button>
+    </div>
+
+    <section class="panel filter-panel">
+      <div class="catalog-filter-bar courses-filter-bar">
+        <label class="search-control">${icon("search")}<input type="search" id="courses-search-input" value="${escapeHTML(f.q)}" placeholder="Search verified courses, skills, or providers…"></label>
+        <select id="courses-category-filter" aria-label="Filter by category">
+          <option value="all">All 11 categories</option>
+          ${(meta.categories || []).map((cat) => `<option value="${escapeHTML(cat)}"${f.category === cat ? " selected" : ""}>${escapeHTML(cat)}</option>`).join("")}
+        </select>
+        <select id="courses-difficulty-filter" aria-label="Filter by difficulty">
+          <option value="all">All difficulties</option>
+          ${(meta.difficulties || []).map((diff) => `<option value="${escapeHTML(diff)}"${f.difficulty === diff ? " selected" : ""}>${escapeHTML(diff)}</option>`).join("")}
+        </select>
+        <select id="courses-pricing-filter" aria-label="Filter by pricing">
+          <option value="all">Free &amp; paid</option>
+          <option value="free"${f.pricing === "free" ? " selected" : ""}>Free only</option>
+          <option value="paid"${f.pricing === "paid" ? " selected" : ""}>Paid / Cert</option>
+        </select>
+        <select id="courses-provider-filter" aria-label="Filter by provider">
+          <option value="all">All providers</option>
+          ${(meta.providers || []).map((prov) => `<option value="${escapeHTML(prov)}"${f.provider === prov ? " selected" : ""}>${escapeHTML(prov)}</option>`).join("")}
+        </select>
+        ${(f.q || f.category !== "all" || f.difficulty !== "all" || f.pricing !== "all" || f.provider !== "all" || f.state !== "all")
+          ? `<button type="button" class="button button-quiet button-small" data-action="reset-course-filters">Reset</button>`
+          : ""}
+      </div>
+      <p class="helper-text">Showing ${filtered.length} verified courses. External links open directly on the original provider's website.</p>
+    </section>
+
+    ${state.coursesLoading && !state.courses.length
+      ? `<div class="loading-state"><span class="loading-spinner" aria-hidden="true"></span><span>Loading verified courses…</span></div>`
+      : state.coursesError
+        ? `<div class="empty-state"><h3>Courses could not be loaded</h3><p>${escapeHTML(state.coursesError)}</p><button type="button" class="button button-secondary" data-action="retry-courses">Try again</button></div>`
+        : filtered.length
+          ? `<div class="catalog-card-grid">
+              ${filtered.map((course) => {
+                const us = course.user_state || {};
+                const href = safeResourceUrl(course.url);
+                const busy = state.courseActionBusyId === course.course_id;
+                return `
+                  <article class="panel catalog-card course-card">
+                    <div class="catalog-card-top">
+                      <span class="meta-tag meta-tag-accent">${escapeHTML(course.category)}</span>
+                      <div class="inline-actions">
+                        <span class="meta-tag ${course.is_free ? "meta-tag-free" : ""}">${course.is_free ? "Free" : "Paid"}</span>
+                        <span class="status-chip">${escapeHTML(course.difficulty)}</span>
+                      </div>
+                    </div>
+                    <h3>${escapeHTML(course.title)}</h3>
+                    <small class="course-provider-line">${escapeHTML(course.provider)} · ${escapeHTML(course.duration)} · ${escapeHTML(course.format || "course")}</small>
+                    <p class="catalog-card-overview">${escapeHTML(course.description)}</p>
+                    <div class="tag-row">${(course.skills_covered || []).slice(0, 4).map((skill) => `<span class="meta-tag">${escapeHTML(skill)}</span>`).join("")}</div>
+                    <div class="course-card-actions">
+                      <button type="button" class="button button-secondary button-small" data-action="open-course-detail" data-course-id="${escapeHTML(course.course_id)}">Details</button>
+                      <button type="button" class="button button-quiet button-small" data-action="toggle-save-course" data-course-id="${escapeHTML(course.course_id)}" data-saved="${Boolean(us.saved)}"${busy ? " disabled" : ""}>${us.saved ? "Saved ✓" : "Save"}</button>
+                      ${us.status === "completed"
+                        ? `<span class="status-chip status-chip-complete">Completed ✓</span>`
+                        : `<button type="button" class="button button-primary button-small" data-action="set-course-progress" data-course-id="${escapeHTML(course.course_id)}" data-status="${us.status === "in_progress" ? "completed" : "in_progress"}"${busy ? " disabled" : ""}>${us.status === "in_progress" ? "Mark completed" : "Start"}</button>`}
+                      ${href ? `<a class="button button-quiet button-small" href="${escapeHTML(href)}" target="_blank" rel="noopener noreferrer">Provider ↗</a>` : ""}
+                    </div>
+                  </article>
+                `;
+              }).join("")}
+            </div>`
+          : `<div class="empty-state"><h3>No matching courses found</h3><p>Try adjusting your search or filter selections.</p><button type="button" class="button button-secondary" data-action="reset-course-filters">Show all courses</button></div>`}
   `;
 }
 
@@ -1887,7 +2579,7 @@ function tableScreen(route) {
       </section>
       <section class="panel table-panel"><div class="panel-heading"><div><h2>Programs</h2><p>Update status or inspect enrolled students.</p></div></div>${placementTable(["PROGRAM", "DATES", "STATUS", "ACTIONS"], rows, "No training programs are configured.")}</section>
       ${state.placement.trainingEnrollmentProgramId ? `<section class="panel table-panel"><div class="panel-heading"><div><h2>Training progress</h2><p>Update enrollment status and completion percentage.</p></div><button class="button button-quiet button-small" data-action="close-training-enrollments">Close</button></div>${placementTable(["STUDENT", "EMAIL", "PROGRESS %", "STATUS", "ACTIONS"], participantRows, "No students are enrolled in this program.")}</section>` : ""}
-      <section class="panel form-panel"><div class="panel-heading"><div><h2>Enroll students</h2><p>Enter Firebase UIDs from your authorized student directory, separated by commas or spaces.</p></div></div>
+      <section class="panel form-panel"><div class="panel-heading"><div><h2>Enroll students</h2><p>Enter Supabase user IDs from your authorized student directory, separated by commas or spaces.</p></div></div>
         <form class="feature-form" data-placement-form="training-enrollment"><label for="enrollment-program">Program</label><select id="enrollment-program" name="program_id" required><option value="">Choose a program</option>${programs.map((program) => `<option value="${escapeHTML(program.program_id)}">${escapeHTML(program.name)}</option>`).join("")}</select>
         <label for="enrollment-uids">Student UIDs</label><textarea id="enrollment-uids" name="student_uids" rows="3" required maxlength="20000"></textarea><button class="button button-secondary" type="submit">Enroll students</button><p class="form-feedback" role="status" data-feedback></p></form>
       </section>`;
@@ -1939,9 +2631,9 @@ function tableScreen(route) {
     const type = state.placement.catalogueType || "careers";
     const entries = data[type] || [];
     const rows = entries.map((entry) => `<tr><td><strong>${escapeHTML(entry.name || entry.title || entry.entry_id)}</strong></td><td>${escapeHTML(entry.category || "—")}</td><td>${escapeHTML(entry.status || "active")}</td><td><button class="button button-quiet button-small" data-action="toggle-catalogue-entry" data-entry-id="${escapeHTML(entry.entry_id)}" data-entry-status="${escapeHTML(entry.status || "active")}">Set ${entry.status === "inactive" ? "active" : "inactive"}</button></td></tr>`).join("");
-    return `${pageHeader(route, commonHeader)}<section class="panel form-panel"><div class="panel-heading"><div><h2>Manage catalogue</h2><p>Updates are stored in Firestore and audited.</p></div></div><label for="catalogue-type">Catalogue type</label><select id="catalogue-type"><option value="careers"${type === "careers" ? " selected" : ""}>Career roles</option><option value="skills"${type === "skills" ? " selected" : ""}>Skills</option></select>
+    return `${pageHeader(route, commonHeader)}<section class="panel form-panel"><div class="panel-heading"><div><h2>Manage catalogue</h2><p>Updates are stored in Supabase PostgreSQL and audited.</p></div></div><label for="catalogue-type">Catalogue type</label><select id="catalogue-type"><option value="careers"${type === "careers" ? " selected" : ""}>Career roles</option><option value="skills"${type === "skills" ? " selected" : ""}>Skills</option></select>
       <form class="feature-form" data-placement-form="catalogue"><div class="form-grid"><div><label for="catalogue-name">Name</label><input id="catalogue-name" name="name" required minlength="2" maxlength="160"></div><div><label for="catalogue-category">Category</label><input id="catalogue-category" name="category" maxlength="100"></div><div class="field-span"><label for="catalogue-description">Description</label><textarea id="catalogue-description" name="description" rows="2" maxlength="2000"></textarea></div></div><button class="button button-primary" type="submit">Add ${type === "careers" ? "career role" : "skill"}</button><p class="form-feedback" role="status" data-feedback></p></form></section>
-      <section class="panel table-panel">${placementTable(["ENTRY", "CATEGORY", "STATUS", "ACTIONS"], rows, "No catalogue entries are stored in Firestore.")}</section>`;
+      <section class="panel table-panel">${placementTable(["ENTRY", "CATEGORY", "STATUS", "ACTIONS"], rows, "No catalogue entries are stored in PostgreSQL.")}</section>`;
   }
 
   if (route === "ai-usage") {
@@ -2023,46 +2715,80 @@ function reportScreen(route) {
   `;
 }
 
+function safeHttpsUrl(value) {
+  if (typeof value !== "string") return "";
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === "https:" ? parsed.href : "";
+  } catch {
+    return "";
+  }
+}
+
+function userAvatarMarkup(className = "avatar", fallbackText = "?") {
+  const photoUrl = safeHttpsUrl(state.user?.photoURL || "");
+  if (photoUrl) {
+    return `<span class="${className} avatar-has-photo"><img src="${escapeHTML(photoUrl)}" alt="" referrerpolicy="no-referrer"></span>`;
+  }
+  return `<span class="${className}">${escapeHTML(fallbackText)}</span>`;
+}
+
+function googleGIconMarkup() {
+  return `<svg class="google-g-svg" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>`;
+}
+
 function authScreen(route) {
   const register = route === "register";
   const action = register ? "Create account" : "Sign in";
+  const supabaseReady = isSupabaseConfigured();
   return `
     <div class="auth-wrap">
       ${pageHeader(route)}
       <section class="panel auth-panel">
-        <div class="auth-mark">${icon("user")}</div>
-        <h2>${register ? "Your next chapter starts here." : "Good to see you again."}</h2>
-        <p class="auth-subtitle">${register ? "Create an account to begin your career journey." : "Sign in with your registered email and password."}</p>
-        ${!isFirebaseConfigured ? notice({ title: "Firebase setup needed", body: "Authentication is secure only when Firebase is configured. Add your Firebase Web App settings to frontend/js/firebase-config.js.", action: "This form never stores credentials in the browser or a demo account." }) : ""}
+        <div class="auth-mark auth-mark-logo"><img src="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png" alt="CareerGo — Grow, Get Hired, Succeed"></div>
+        <h2>${state.passwordRecoveryMode ? "Set a new password" : (register ? "Your next chapter starts here." : "Good to see you again.")}</h2>
+        <p class="auth-subtitle">${state.passwordRecoveryMode ? "Enter a new password for your CareerGo account." : (register ? "Create an account to begin your career journey." : "Sign in to continue to CareerGo.")}</p>
+        ${!supabaseReady && !state.authError ? notice({ title: "Supabase setup needed", body: "Authentication is secure only when Supabase is configured. Set SUPABASE_URL and SUPABASE_ANON_KEY in your server environment.", action: "This form never stores credentials in the browser or a demo account." }) : ""}
         ${state.authError ? `<div class="service-notice" role="alert"><span class="notice-symbol">${icon("lock")}</span><div><strong>Could not verify your account</strong><p>${escapeHTML(state.authError)}</p><button class="text-button" type="button" data-action="retry-auth">Retry verification</button></div></div>` : ""}
-        <button type="button" class="button button-google" data-action="google-signin"${!isFirebaseConfigured ? " disabled" : ""}><span class="google-mark" aria-hidden="true">G</span>Continue with Google</button>
-        <div class="auth-divider">or use email</div>
-        <form class="feature-form auth-form" id="auth-form">
-          ${register ? `<label for="auth-name">Full name</label><input id="auth-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="80" placeholder="Your name" required>` : ""}
-          <label for="auth-email">Email address</label>
-          <input id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@college.edu" required>
-          <label for="auth-password">Password</label>
-          <input id="auth-password" name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" minlength="${register ? "8" : "1"}" placeholder="${register ? "At least 8 characters" : "Your password"}" required>
-          ${register ? `<label for="auth-confirm">Confirm password</label><input id="auth-confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" placeholder="Enter your password again" required>` : `<button class="inline-link forgot-link" type="button" data-action="reset-password">Forgot password?</button>`}
-          <button class="button button-primary button-full" type="submit">${action} ${icon("arrow")}</button>
-          <p class="form-feedback" role="status" data-feedback></p>
-        </form>
-        <p class="auth-switch">${register ? "Already have an account?" : "New to CareerOS?"} <button type="button" class="inline-link" data-route="${register ? "login" : "register"}">${register ? "Sign in" : "Create an account"}</button></p>
+        ${state.passwordRecoveryMode
+          ? `<form class="feature-form auth-form" id="password-recovery-form">
+               <label for="recovery-password">New password</label>
+               <input id="recovery-password" name="password" type="password" autocomplete="new-password" minlength="8" placeholder="At least 8 characters" required>
+               <label for="recovery-confirm">Confirm new password</label>
+               <input id="recovery-confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" placeholder="Enter your new password again" required>
+               <button class="button button-primary button-full" type="submit">Update password ${icon("arrow")}</button>
+               <p class="form-feedback" role="status" data-feedback></p>
+             </form>`
+          : `<button type="button" class="button button-google button-full" data-action="google-signin"${!supabaseReady ? " disabled" : ""}>${googleGIconMarkup()}<span>Continue with Google</span></button>
+             <div class="auth-divider">or use email</div>
+             <form class="feature-form auth-form" id="auth-form">
+               ${register ? `<label for="auth-name">Full name</label><input id="auth-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="80" placeholder="Your name" required>` : ""}
+               <label for="auth-email">Email address</label>
+               <input id="auth-email" name="email" type="email" autocomplete="email" placeholder="you@college.edu" required>
+               <label for="auth-password">Password</label>
+               <input id="auth-password" name="password" type="password" autocomplete="${register ? "new-password" : "current-password"}" minlength="${register ? "8" : "1"}" placeholder="${register ? "At least 8 characters" : "Your password"}" required>
+               ${register ? `<label for="auth-confirm">Confirm password</label><input id="auth-confirm" name="confirm" type="password" autocomplete="new-password" minlength="8" placeholder="Enter your password again" required>` : `<button class="inline-link forgot-link" type="button" data-action="reset-password">Forgot password?</button>`}
+               <button class="button button-primary button-full" type="submit"${!supabaseReady ? " disabled" : ""}>${action} ${icon("arrow")}</button>
+               <p class="form-feedback" role="status" data-feedback></p>
+             </form>`}
+        <p class="auth-switch">${register ? "Already have an account?" : "New to CareerGo?"} <button type="button" class="inline-link" data-route="${register ? "login" : "register"}">${register ? "Sign in" : "Create an account"}</button></p>
         <button type="button" class="text-button auth-back" data-route="dashboard">Back to workspace</button>
+        <p class="auth-legal"><a href="/privacy">Privacy Policy</a> &middot; <a href="/terms">Terms of Service</a></p>
       </section>
     </div>
   `;
 }
 
 function onboardingScreen() {
+  const resolvedName = state.profile?.fullName || state.user?.displayName || "";
   return `
     ${pageHeader("onboarding")}
-    ${!state.user ? notice({ title: "Sign in to save your profile", body: "Profile information is saved to your authenticated Firebase account. Sign in or create an account to continue.", action: "Your form data is not stored locally." }) : ""}
+    ${!state.user ? notice({ title: "Sign in to save your profile", body: "Profile information is saved to your authenticated Supabase account. Sign in or create an account to continue.", action: "Your form data is not stored locally." }) : ""}
     <section class="panel form-panel">
       <div class="panel-heading"><div><h2>Tell us about your studies</h2><p>Fields marked required are needed to save your profile</p></div><span class="feature-index">01</span></div>
       <form class="feature-form profile-form" data-profile-form>
         <div class="form-grid">
-          <div><label for="profile-name">Full name</label><input id="profile-name" name="fullName" type="text" value="${escapeHTML(state.profile?.fullName || state.user?.displayName || "")}" minlength="2" maxlength="80" autocomplete="name" required></div>
+          <div><label for="profile-name">Full name</label><input id="profile-name" name="fullName" type="text" value="${escapeHTML(resolvedName)}" minlength="2" maxlength="80" autocomplete="name" required></div>
           <div><label for="profile-college">College / university</label><input id="profile-college" name="college" type="text" value="${escapeHTML(state.profile?.college || "")}" maxlength="150" placeholder="Your institution" required></div>
           <div><label for="profile-degree">Degree / program</label><input id="profile-degree" name="degree" type="text" value="${escapeHTML(state.profile?.degree || "")}" maxlength="100" placeholder="e.g. B.Tech Computer Science" required></div>
           <div><label for="profile-department">Department</label><input id="profile-department" name="department" type="text" value="${escapeHTML(state.profile?.department || "")}" minlength="2" maxlength="120" placeholder="e.g. Computer Science" required></div>
@@ -2070,7 +2796,7 @@ function onboardingScreen() {
           <div><label for="profile-year">Current study year</label><select id="profile-year" name="studyYear" required><option value="">Select your year</option><option value="1"${state.profile?.studyYear === "1" ? " selected" : ""}>First year</option><option value="2"${state.profile?.studyYear === "2" ? " selected" : ""}>Second year</option><option value="3"${state.profile?.studyYear === "3" ? " selected" : ""}>Third year</option><option value="4"${state.profile?.studyYear === "4" ? " selected" : ""}>Fourth year</option><option value="5"${state.profile?.studyYear === "5" ? " selected" : ""}>Postgraduate</option></select></div>
           <div class="field-span"><label for="profile-interests">Career interests <span class="field-hint">Optional</span></label><input id="profile-interests" name="interests" type="text" value="${escapeHTML(state.profile?.interests || "")}" maxlength="250" placeholder="e.g. Software engineering, product design"></div>
         </div>
-        <div class="form-actions"><span class="helper-text">Your profile is stored in the private student_profiles record for your account.</span><button class="button button-primary" type="submit">Save profile ${icon("arrow")}</button></div>
+        <div class="form-actions"><span class="helper-text">Your profile is stored in the private student_profiles table protected by Row Level Security.</span><button class="button button-primary" type="submit">Save profile ${icon("arrow")}</button></div>
         <p class="form-feedback" role="status" data-feedback></p>
       </form>
     </section>
@@ -2078,23 +2804,25 @@ function onboardingScreen() {
 }
 
 function profileScreen() {
+  const displayName = state.user?.displayName || "Account holder";
+  const displayEmail = state.user?.email || "";
+  const initial = (displayName || displayEmail || "?").slice(0, 1).toUpperCase();
   const accountDetails = state.user && state.role
-    ? `<div class="account-row"><span class="avatar avatar-large">${escapeHTML((state.user.displayName || state.user.email || "?").slice(0, 1).toUpperCase())}</span><span><strong>${escapeHTML(state.user.displayName || "Account holder")}</strong><small>${escapeHTML(state.user.email || "")}</small></span><span class="status-chip">${escapeHTML(activeWorkspace().label)}</span></div>
+    ? `<div class="account-row">${userAvatarMarkup("avatar avatar-large", initial)}<span><strong>${escapeHTML(displayName)}</strong><small>${escapeHTML(displayEmail)}</small></span><span class="status-chip">${escapeHTML(activeWorkspace().label)}</span></div>
        <div class="profile-actions">${state.role === "student" ? `<button type="button" class="button button-secondary" data-route="onboarding">Edit student profile</button>` : ""}<button type="button" class="button button-quiet" data-action="sign-out">Sign out</button></div>`
     : state.user
-      ? `<div class="account-row"><span class="avatar avatar-large">${escapeHTML((state.user.email || "?").slice(0, 1).toUpperCase())}</span><span><strong>Role verification required</strong><small>${escapeHTML(state.user.email || "")}</small></span><span class="status-chip status-chip-muted">Restricted</span></div><div class="profile-actions"><button type="button" class="button button-primary" data-action="retry-auth">Retry verification</button><button type="button" class="button button-quiet" data-action="sign-out">Sign out</button></div>`
+      ? `<div class="account-row">${userAvatarMarkup("avatar avatar-large", initial)}<span><strong>Role verification required</strong><small>${escapeHTML(displayEmail)}</small></span><span class="status-chip status-chip-muted">Restricted</span></div><div class="profile-actions"><button type="button" class="button button-primary" data-action="retry-auth">Retry verification</button><button type="button" class="button button-quiet" data-action="sign-out">Sign out</button></div>`
       : `<div class="account-row"><span class="avatar avatar-large">?</span><span><strong>Not signed in</strong><small>Sign in to access your account settings.</small></span><span class="status-chip status-chip-muted">Guest</span></div>
          <div class="profile-actions"><button type="button" class="button button-primary" data-route="login">Sign in</button><button type="button" class="button button-secondary" data-route="register">Create account</button></div>`;
   return `
     ${pageHeader("profile")}
     <div class="section-grid profile-grid">
-      <section class="panel"><div class="panel-heading"><div><h2>Your account</h2><p>Firebase Authentication status</p></div></div>${accountDetails}</section>
-      <section class="panel"><div class="panel-heading"><div><h2>Preferences</h2><p>Personalize how the workspace looks</p></div></div>
-        <div class="setting-row"><span class="setting-icon">${icon("sun")}</span><span><strong>Appearance</strong><small>Choose light, dark or device theme</small></span><select id="theme-select" aria-label="Appearance theme"><option value="light">Light</option><option value="dark">Dark</option><option value="system">System</option></select></div>
+      <section class="panel"><div class="panel-heading"><div><h2>Your account</h2><p>Supabase Authentication status</p></div></div>${accountDetails}</section>
+      <section class="panel"><div class="panel-heading"><div><h2>Preferences</h2><p>Manage your workspace preferences</p></div></div>
         <div class="setting-row"><span class="setting-icon">${icon("bell")}</span><span><strong>Notifications</strong><small>Notification preferences are not connected</small></span><span class="label-pill">Unavailable</span></div>
       </section>
     </div>
-    ${!state.user ? notice({ title: "Your profile is private", body: "Student details are saved to your authenticated Firebase account, not to this browser.", action: "No personal profile information is read or written while signed out." }) : ""}
+    ${!state.user ? notice({ title: "Your profile is private", body: "Student details are saved to your authenticated Supabase account, not to this browser.", action: "No personal profile information is read or written while signed out." }) : ""}
   `;
 }
 
@@ -2111,10 +2839,10 @@ function unavailableSettingsScreen(route) {
 
 function renderScreen() {
   if (!state.authReady && !isPublicRoute(state.route)) {
-    return `<div class="loading-state"><span class="loading-spinner" aria-hidden="true"></span><span>Verifying your Firebase account…</span></div>`;
+    return `<div class="loading-state"><span class="loading-spinner" aria-hidden="true"></span><span>Verifying your Supabase account…</span></div>`;
   }
   if (state.user && !state.role && !isPublicRoute(state.route)) {
-    return `<div class="auth-wrap"><section class="panel auth-panel"><div class="auth-mark">${icon("lock")}</div><h2>Account verification required</h2><p class="auth-subtitle">${escapeHTML(state.authError || "Your workspace stays locked until the backend verifies your account role.")}</p><button class="button button-primary button-full" data-action="retry-auth">Retry verification</button><button class="button button-secondary button-full" data-action="sign-out">Sign out</button></section></div>`;
+    return `<div class="auth-wrap"><section class="panel auth-panel"><div class="auth-mark auth-mark-logo"><img src="/assets/aistudio/CareerGo_Climb_Toward_Success_no_bg_ec1504c8.png" alt="CareerGo — Grow, Get Hired, Succeed"></div><h2>Account verification required</h2><p class="auth-subtitle">${escapeHTML(state.authError || "Your workspace stays locked until the backend verifies your account role.")}</p><button class="button button-primary button-full" data-action="retry-auth">Retry verification</button><button class="button button-secondary button-full" data-action="sign-out">Sign out</button></section></div>`;
   }
   if (state.route === "dashboard" || state.route === "officer-dashboard" || state.route === "admin-dashboard") return homeScreen(state.route);
   if (state.route === "career-advisor") return advisorScreen();
@@ -2122,9 +2850,10 @@ function renderScreen() {
   if (state.route === "assessment" || state.route === "resume" || state.route === "job-matching") return analysisTool(state.route);
   if (state.route === "skills") return skillGapScreen();
   if (state.route === "roadmap") return roadmapScreen();
+  if (state.route === "courses") return coursesScreen();
   if (state.route === "progress") return progressScreen();
   if (state.route === "placement-opportunities") return studentPlacementScreen();
-  if (["courses", "projects"].includes(state.route)) return genericFeatureScreen(state.route);
+  if (state.route === "projects") return genericFeatureScreen(state.route);
   if (state.route === "profile") return profileScreen();
   if (state.route === "onboarding") return onboardingScreen();
   if (state.route === "login" || state.route === "register") return authScreen(state.route);
@@ -2150,14 +2879,17 @@ function render() {
   document.querySelector("#menu-toggle").setAttribute("aria-expanded", String(state.menuOpen));
   document.querySelector("#menu-toggle").setAttribute("aria-label", state.menuOpen ? "Close navigation" : "Open navigation");
   document.querySelector("#sidebar-scrim").hidden = !state.menuOpen;
+  const setupCard = document.querySelector("#setup-card");
+  if (setupCard) setupCard.hidden = state.route !== "login";
   sidebar.classList.toggle("sidebar-open", state.menuOpen);
   document.body.classList.toggle("menu-open", state.menuOpen);
   updateConnectionStatus();
   updateAccountUI();
-  const themeSelect = document.querySelector("#theme-select");
-  if (themeSelect) themeSelect.value = localStorage.getItem("careeros-theme") || "system";
   if (state.route === "resume" && state.user && !state.resumesLoading && state.resumesLoadedFor !== state.user.uid) {
     void loadResumeRecords(state.user);
+  }
+  if (state.route === "resume" && state.user && !state.privateFilesLoading && state.privateFilesLoadedFor !== state.user.uid) {
+    void loadPrivateFiles(state.user);
   }
   if (state.route === "job-matching" && state.user && !state.resumesLoading && state.resumesLoadedFor !== state.user.uid) {
     void loadResumeRecords(state.user);
@@ -2187,6 +2919,33 @@ function render() {
     && state.roadmapsLoadedFor !== state.user.uid
   ) {
     void loadRoadmaps(state.user);
+  }
+  if (
+    state.route === "roadmap"
+    && state.user
+    && state.role === "student"
+    && !state.roadmapCatalogLoading
+    && state.roadmapCatalogLoadedFor !== state.user.uid
+  ) {
+    void loadRoadmapCatalog(state.user);
+  }
+  if (
+    state.route === "courses"
+    && state.user
+    && state.role === "student"
+    && !state.coursesLoading
+    && state.coursesLoadedFor !== state.user.uid
+  ) {
+    void loadCourses(state.user);
+  }
+  if (
+    state.route === "dashboard"
+    && state.user
+    && state.role === "student"
+    && !state.myLearningLoading
+    && state.myLearningLoadedFor !== state.user.uid
+  ) {
+    void loadMyLearning(state.user);
   }
   if (
     ["dashboard", "interviews"].includes(state.route)
@@ -2219,17 +2978,29 @@ function updateConnectionStatus() {
     : API_CONFIGURATION_ERROR || "The API health endpoint could not be reached.";
 }
 
+function setAvatarElement(element, photoUrl, initial) {
+  if (!element) return;
+  if (photoUrl) {
+    element.classList.add("avatar-has-photo");
+    element.innerHTML = `<img src="${escapeHTML(photoUrl)}" alt="" referrerpolicy="no-referrer">`;
+  } else {
+    element.classList.remove("avatar-has-photo");
+    element.textContent = initial;
+  }
+}
+
 function updateAccountUI() {
   const displayName = state.user?.displayName || state.user?.email || "Your account";
   const initial = displayName.slice(0, 1).toUpperCase();
+  const photoUrl = safeHttpsUrl(state.user?.photoURL || "");
   document.querySelector("#user-name").textContent = displayName;
   document.querySelector("#user-role").textContent = state.role
-    ? activeWorkspace().label
+    ? (state.user?.email || activeWorkspace().label)
     : state.user
       ? "Verifying access"
       : "Not signed in";
-  document.querySelector("#user-avatar").textContent = initial;
-  document.querySelector(".top-avatar").textContent = initial;
+  setAvatarElement(document.querySelector("#user-avatar"), photoUrl, initial);
+  setAvatarElement(document.querySelector(".top-avatar"), photoUrl, initial);
 }
 
 function toast(message, type = "info") {
@@ -2248,27 +3019,21 @@ function showDialog(title, message, actions = [{ label: "Got it", action: "close
   if (!dialog.open) dialog.showModal();
 }
 
-function firebaseMessage(error) {
-  const messages = {
-    "auth/invalid-credential": "The email or password was not accepted.",
-    "auth/invalid-email": "Enter a valid email address.",
-    "auth/email-already-in-use": "An account already exists for this email.",
-    "auth/weak-password": "Choose a stronger password with at least 8 characters.",
-    "auth/too-many-requests": "Too many attempts. Wait a little and try again.",
-    "auth/network-request-failed": "Network unavailable. Check your connection and try again.",
-    "auth/user-not-found": "No account was found for this email.",
-    "auth/wrong-password": "The email or password was not accepted.",
-    "auth/popup-closed-by-user": "The Google sign-in window was closed before completing.",
-    "auth/popup-blocked": "Your browser blocked the Google sign-in window. Allow popups and try again.",
-    "auth/operation-not-allowed": "This sign-in method is not enabled in Firebase Authentication.",
-    "auth/unauthorized-domain": `This domain (${window.location.hostname}) is not authorized in Firebase Authentication. Add "${window.location.hostname}" under Firebase Console → Authentication → Settings → Authorized domains.`
-  };
-  return messages[error?.code] || error?.message || "The request could not be completed.";
+function authErrorMessage(error) {
+  const msg = String(error?.message || "");
+  if (/invalid login credentials/i.test(msg)) return "The email or password was not accepted.";
+  if (/email not confirmed/i.test(msg)) return "Check your inbox and confirm your email address before signing in.";
+  if (/user already registered/i.test(msg)) return "An account already exists for this email.";
+  if (/password should be at least/i.test(msg)) return "Choose a stronger password with at least 8 characters.";
+  if (/rate limit|too many requests/i.test(msg)) return "Too many attempts. Wait a little and try again.";
+  if (/provider is not enabled/i.test(msg)) return "Google sign-in is not enabled yet in Supabase Authentication → Providers → Google.";
+  if (/failed to fetch|network/i.test(msg)) return "Network unavailable. Check your connection and try again.";
+  return msg || "The request could not be completed.";
 }
 
 function homeRouteForRole(role) {
   const route = workspaceHome[role];
-  if (!route) throw new Error("Your Firebase account has no supported role.");
+  if (!route) throw new Error("Your account has no supported role.");
   return route;
 }
 
@@ -2327,9 +3092,29 @@ function initializeAuthenticatedSession(user) {
     state.roadmapsLoading = false;
     state.roadmapsLoadedFor = null;
     state.selectedRoadmapId = null;
+    state.roadmapCatalog = [];
+    state.roadmapCatalogError = null;
+    state.roadmapCatalogLoading = false;
+    state.roadmapCatalogLoadedFor = null;
+    state.previewCatalogPathId = null;
+    state.roadmapStartingPathId = null;
+    state.pendingRoadmapDelete = null;
     state.roadmapCreating = false;
     state.roadmapUpdatingItem = null;
     state.roadmapRegenerating = false;
+    state.courses = [];
+    state.coursesError = null;
+    state.coursesLoading = false;
+    state.coursesLoadedFor = null;
+    state.selectedCourseId = null;
+    state.selectedCourseDetail = null;
+    state.selectedCourseLoading = false;
+    state.courseActionBusyId = null;
+    state.courseReturnRoute = null;
+    state.myLearning = null;
+    state.myLearningError = null;
+    state.myLearningLoading = false;
+    state.myLearningLoadedFor = null;
     state.resumes = [];
     state.resumesError = null;
     state.resumesLoading = false;
@@ -2338,6 +3123,13 @@ function initializeAuthenticatedSession(user) {
     state.resumeAnalysisLoadingId = null;
     state.resumeAnalysisError = null;
     state.pendingResumeDelete = null;
+    state.privateFiles = [];
+    state.privateFilesCategory = "all";
+    state.privateFilesLoading = false;
+    state.privateFilesError = null;
+    state.privateFilesLoadedFor = null;
+    state.privateFileUploading = false;
+    state.pendingPrivateFileDelete = null;
     state.jobDescriptions = [];
     state.jobDescriptionsError = null;
     state.jobDescriptionsLoading = false;
@@ -2386,14 +3178,15 @@ function initializeAuthenticatedSession(user) {
         state.route = homeRouteForRole(principal.role);
       }
       state.resumesLoadedFor = null;
+      state.privateFilesLoadedFor = null;
       state.jobDescriptionsLoadedFor = null;
     } catch (error) {
       if (state.authEpoch !== epoch || state.user?.uid !== user.uid) return;
       state.role = null;
       state.authReady = true;
-      state.authError = firebaseMessage(error);
+      state.authError = authErrorMessage(error);
       if (!isPublicRoute(state.route)) state.route = "login";
-      console.error("Could not verify the authenticated Firebase account:", error);
+      console.error("Could not verify the authenticated Supabase account:", error);
     }
     if (state.authEpoch === epoch && state.user?.uid === user.uid) render();
   })();
@@ -2431,6 +3224,13 @@ function handleAuthStateChange(user) {
   state.resumeAnalysisError = null;
   state.pendingResumeDelete = null;
   state.resumeCareerDomains = ["Software Development"];
+  state.privateFiles = [];
+  state.privateFilesCategory = "all";
+  state.privateFilesLoading = false;
+  state.privateFilesError = null;
+  state.privateFilesLoadedFor = null;
+  state.privateFileUploading = false;
+  state.pendingPrivateFileDelete = null;
   state.jobDescriptions = [];
   state.jobDescriptionsError = null;
   state.jobDescriptionsLoading = false;
@@ -2450,9 +3250,29 @@ function handleAuthStateChange(user) {
   state.roadmapsLoading = false;
   state.roadmapsLoadedFor = null;
   state.selectedRoadmapId = null;
+  state.roadmapCatalog = [];
+  state.roadmapCatalogError = null;
+  state.roadmapCatalogLoading = false;
+  state.roadmapCatalogLoadedFor = null;
+  state.previewCatalogPathId = null;
+  state.roadmapStartingPathId = null;
+  state.pendingRoadmapDelete = null;
   state.roadmapCreating = false;
   state.roadmapUpdatingItem = null;
   state.roadmapRegenerating = false;
+  state.courses = [];
+  state.coursesError = null;
+  state.coursesLoading = false;
+  state.coursesLoadedFor = null;
+  state.selectedCourseId = null;
+  state.selectedCourseDetail = null;
+  state.selectedCourseLoading = false;
+  state.courseActionBusyId = null;
+  state.courseReturnRoute = null;
+  state.myLearning = null;
+  state.myLearningError = null;
+  state.myLearningLoading = false;
+  state.myLearningLoadedFor = null;
   state.authReady = true;
   state.authError = null;
   if (!isPublicRoute(state.route)) state.route = "login";
@@ -2478,6 +3298,26 @@ async function loadResumeRecords(user) {
     if (state.user?.uid === user.uid && state.authEpoch === authEpoch) {
       state.resumesLoading = false;
       if (["resume", "job-matching"].includes(state.route)) render();
+    }
+  }
+}
+
+async function loadPrivateFiles(user) {
+  const authEpoch = state.authEpoch;
+  state.privateFilesLoading = true;
+  state.privateFilesError = null;
+  state.privateFilesLoadedFor = user.uid;
+  try {
+    const response = await listPrivateFiles(user, { limit: 100 });
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    state.privateFiles = Array.isArray(response?.items) ? response.items : [];
+  } catch (error) {
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    state.privateFilesError = error.message || "Could not load your private files.";
+  } finally {
+    if (state.user?.uid === user.uid && state.authEpoch === authEpoch) {
+      state.privateFilesLoading = false;
+      if (state.route === "resume") render();
     }
   }
 }
@@ -2926,9 +3766,9 @@ async function loadRoadmaps(user) {
   state.roadmapsLoadedFor = user.uid;
   render();
   try {
-    const response = await listRoadmaps(user);
+    const response = await listRoadmaps(user, 50, "all");
     if (state.user?.uid !== user.uid) return;
-    state.roadmaps = response.items;
+    state.roadmaps = response.items || [];
     if (!state.roadmaps.some((item) => item.roadmap_id === state.selectedRoadmapId)) {
       state.selectedRoadmapId = state.roadmaps[0]?.roadmap_id || null;
     }
@@ -2941,6 +3781,220 @@ async function loadRoadmaps(user) {
       state.roadmapsLoading = false;
       if (["dashboard", "roadmap", "progress"].includes(state.route)) render();
     }
+  }
+}
+
+async function loadRoadmapCatalog(user) {
+  state.roadmapCatalogLoading = true;
+  state.roadmapCatalogError = null;
+  state.roadmapCatalogLoadedFor = user.uid;
+  render();
+  try {
+    const response = await listRoadmapCatalog(user);
+    if (state.user?.uid !== user.uid) return;
+    state.roadmapCatalog = response.items || [];
+    if (response.filters) state.roadmapCatalogMeta = response.filters;
+  } catch (error) {
+    if (state.user?.uid !== user.uid) return;
+    state.roadmapCatalogError = error.message || "Could not load curated learning paths.";
+  } finally {
+    if (state.user?.uid === user.uid) {
+      state.roadmapCatalogLoading = false;
+      if (state.route === "roadmap") render();
+    }
+  }
+}
+
+async function loadCourses(user) {
+  state.coursesLoading = true;
+  state.coursesError = null;
+  state.coursesLoadedFor = user.uid;
+  render();
+  try {
+    const response = await listCourses(user);
+    if (state.user?.uid !== user.uid) return;
+    state.courses = response.items || [];
+    if (response.filters) state.coursesMeta = response.filters;
+  } catch (error) {
+    if (state.user?.uid !== user.uid) return;
+    state.coursesError = error.message || "Could not load verified courses.";
+  } finally {
+    if (state.user?.uid === user.uid) {
+      state.coursesLoading = false;
+      if (state.route === "courses") render();
+    }
+  }
+}
+
+async function loadMyLearning(user) {
+  state.myLearningLoading = true;
+  state.myLearningError = null;
+  state.myLearningLoadedFor = user.uid;
+  render();
+  try {
+    const response = await getMyLearning(user);
+    if (state.user?.uid !== user.uid) return;
+    state.myLearning = response;
+  } catch (error) {
+    if (state.user?.uid !== user.uid) return;
+    state.myLearningError = error.message || "Could not load your My Learning summary.";
+  } finally {
+    if (state.user?.uid === user.uid) {
+      state.myLearningLoading = false;
+      if (state.route === "dashboard") render();
+    }
+  }
+}
+
+async function openCourseDetail(courseId, returnRoute = null) {
+  if (!state.user || !courseId) return;
+  const user = state.user;
+  const authEpoch = state.authEpoch;
+  state.selectedCourseId = courseId;
+  state.selectedCourseLoading = true;
+  if (returnRoute) state.courseReturnRoute = returnRoute;
+  if (state.route !== "courses") {
+    navigate("courses");
+  } else {
+    render();
+  }
+  try {
+    const detail = await getCourse(user, courseId);
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    state.selectedCourseDetail = detail;
+    state.myLearningLoadedFor = null;
+    if (state.courses.length) {
+      state.courses = state.courses.map((item) => (
+        item.course_id === detail.course_id ? { ...item, user_state: detail.user_state } : item
+      ));
+    }
+  } catch (error) {
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    toast(error.message || "Could not load course details.", "error");
+  } finally {
+    if (state.user?.uid === user.uid && state.authEpoch === authEpoch) {
+      state.selectedCourseLoading = false;
+      if (state.route === "courses") render();
+    }
+  }
+}
+
+async function handleStartPredefinedRoadmap(pathId) {
+  if (!state.user || !pathId) return;
+  const user = state.user;
+  const authEpoch = state.authEpoch;
+  state.roadmapStartingPathId = pathId;
+  render();
+  try {
+    const roadmap = await createRoadmap(user, {
+      mode: "predefined",
+      path_id: pathId,
+      duration: "90_days",
+      study_hours_per_week: state.weeklyStudyHours || 8
+    });
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    state.roadmaps = [roadmap, ...state.roadmaps.filter((item) => item.roadmap_id !== roadmap.roadmap_id)];
+    state.selectedRoadmapId = roadmap.roadmap_id;
+    state.roadmapTab = "my-roadmaps";
+    state.previewCatalogPathId = null;
+    state.roadmapsLoadedFor = user.uid;
+    state.myLearningLoadedFor = null;
+    toast(`Started the ${roadmap.career_path} roadmap.`, "success");
+  } catch (error) {
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    toast(error.message || "Could not start this learning path.", "error");
+  } finally {
+    if (state.user?.uid === user.uid && state.authEpoch === authEpoch) {
+      state.roadmapStartingPathId = null;
+      render();
+    }
+  }
+}
+
+async function handleCourseSaveToggle(courseId, currentlySaved) {
+  if (!state.user || !courseId) return;
+  const user = state.user;
+  const authEpoch = state.authEpoch;
+  state.courseActionBusyId = courseId;
+  render();
+  try {
+    const res = currentlySaved ? await unsaveCourse(user, courseId) : await saveCourse(user, courseId);
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    state.courses = state.courses.map((c) => (
+      c.course_id === courseId ? { ...c, user_state: { ...(c.user_state || {}), ...res.user_state } } : c
+    ));
+    if (state.selectedCourseDetail?.course_id === courseId) {
+      state.selectedCourseDetail = {
+        ...state.selectedCourseDetail,
+        user_state: { ...(state.selectedCourseDetail.user_state || {}), ...res.user_state }
+      };
+    }
+    state.myLearningLoadedFor = null;
+    toast(currentlySaved ? "Removed from saved courses." : "Course saved to My Learning.", "success");
+  } catch (error) {
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    toast(error.message || "Could not update saved course.", "error");
+  } finally {
+    if (state.user?.uid === user.uid && state.authEpoch === authEpoch) {
+      state.courseActionBusyId = null;
+      render();
+    }
+  }
+}
+
+async function handleCourseProgressAction(courseId, status) {
+  if (!state.user || !courseId) return;
+  const user = state.user;
+  const authEpoch = state.authEpoch;
+  state.courseActionBusyId = courseId;
+  render();
+  try {
+    const res = await updateCourseProgress(user, courseId, {
+      status,
+      linked_roadmap_id: state.selectedRoadmapId || undefined
+    });
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    state.courses = state.courses.map((c) => (
+      c.course_id === courseId ? { ...c, user_state: { ...(c.user_state || {}), ...res.user_state } } : c
+    ));
+    if (state.selectedCourseDetail?.course_id === courseId) {
+      state.selectedCourseDetail = {
+        ...state.selectedCourseDetail,
+        user_state: { ...(state.selectedCourseDetail.user_state || {}), ...res.user_state }
+      };
+    }
+    state.myLearningLoadedFor = null;
+    if (res.synced_roadmap_ids?.length) {
+      state.roadmapsLoadedFor = null;
+    }
+    toast(status === "completed" ? "Course marked completed and synced with your learning progress." : "Course started and added to your learning tracker.", "success");
+  } catch (error) {
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    toast(error.message || "Could not update course progress.", "error");
+  } finally {
+    if (state.user?.uid === user.uid && state.authEpoch === authEpoch) {
+      state.courseActionBusyId = null;
+      render();
+    }
+  }
+}
+
+async function handleRoadmapStatusChange(roadmapId, status) {
+  if (!state.user || !roadmapId) return;
+  const user = state.user;
+  const authEpoch = state.authEpoch;
+  try {
+    const updated = status === "archived"
+      ? await archiveRoadmap(user, roadmapId)
+      : await updateRoadmapStatus(user, roadmapId, status);
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    replaceRoadmap(updated);
+    state.myLearningLoadedFor = null;
+    render();
+    toast(status === "archived" ? "Roadmap archived." : "Roadmap restored to active.", "success");
+  } catch (error) {
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    toast(error.message || "Could not update roadmap status.", "error");
   }
 }
 
@@ -3004,7 +4058,11 @@ async function handleRoadmapSubmit(form) {
   const feedback = form.querySelector("[data-roadmap-feedback]");
   const button = form.querySelector('[type="submit"]');
   const originalButtonMarkup = button.innerHTML;
-  state.roadmapCareer = String(data.get("career_domain"));
+  state.roadmapCareer = String(data.get("career_domain") || state.roadmapCareer);
+  state.roadmapTargetJob = String(data.get("target_job") || "").trim();
+  state.roadmapEducation = String(data.get("education") || "").trim();
+  state.roadmapExperience = String(data.get("experience") || "").trim();
+  state.roadmapInterests = String(data.get("career_interests") || "").trim();
   state.roadmapDuration = String(data.get("duration"));
   state.customDurationDays = Number(data.get("custom_duration_days") || state.customDurationDays);
   state.weeklyStudyHours = Number(data.get("study_hours_per_week"));
@@ -3019,7 +4077,12 @@ async function handleRoadmapSubmit(form) {
     return;
   }
   const request = {
+    mode: "ai",
+    target_job: state.roadmapTargetJob || state.roadmapCareer,
     career_domain: state.roadmapCareer,
+    education: state.roadmapEducation,
+    experience: state.roadmapExperience,
+    career_interests: state.roadmapInterests,
     duration: state.roadmapDuration,
     current_skills: currentSkills,
     study_hours_per_week: state.weeklyStudyHours,
@@ -3030,7 +4093,7 @@ async function handleRoadmapSubmit(form) {
   }
   state.roadmapCreating = true;
   button.disabled = true;
-  button.textContent = "Generating plan…";
+  button.textContent = "Generating roadmap…";
   feedback.textContent = "";
   feedback.classList.remove("feedback-error");
   try {
@@ -3040,11 +4103,18 @@ async function handleRoadmapSubmit(form) {
       (item) => item.roadmap_id !== roadmap.roadmap_id
     )];
     state.selectedRoadmapId = roadmap.roadmap_id;
+    state.roadmapTab = "my-roadmaps";
     state.roadmapsError = null;
     state.roadmapsLoadedFor = state.user.uid;
+    state.myLearningLoadedFor = null;
     state.roadmapCreating = false;
     render();
-    toast("Your roadmap was generated and saved.", "success");
+    toast(
+      roadmap.generation_source === "gemini"
+        ? "AI roadmap generated with Gemini and saved."
+        : "Structured fallback roadmap generated and saved.",
+      "success"
+    );
   } catch (error) {
     if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
     feedback.textContent = error.message || "Could not generate your roadmap.";
@@ -3130,6 +4200,7 @@ async function handleRoadmapProgress(actionButton) {
     });
     if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
     replaceRoadmap(updated);
+    state.myLearningLoadedFor = null;
   } catch (error) {
     if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
     toast(error.message || "Could not update roadmap progress.", "error");
@@ -3163,6 +4234,13 @@ async function handleAuthSubmit(form) {
         String(data.get("password")),
         String(data.get("name")).trim()
       );
+      if (result.needsEmailVerification || !result.user) {
+        feedback.textContent = "Account created. Check your inbox to verify your email, then sign in.";
+        feedback.classList.remove("feedback-error");
+        toast("Check your email to confirm your new account.", "success");
+        form.reset();
+        return;
+      }
       await initializeAuthenticatedSession(result.user);
       toast("Your account was created.", "success");
     } else {
@@ -3173,11 +4251,39 @@ async function handleAuthSubmit(form) {
     if (state.role) navigate(homeRouteForRole(state.role));
     else feedback.textContent = state.authError || "Your workspace could not be verified.";
   } catch (error) {
-    feedback.textContent = firebaseMessage(error);
+    feedback.textContent = authErrorMessage(error);
     feedback.classList.add("feedback-error");
   } finally {
     submitButton.disabled = false;
     submitButton.classList.remove("is-loading");
+  }
+}
+
+async function handlePasswordRecoverySubmit(form) {
+  if (!form.reportValidity()) return;
+  const data = new FormData(form);
+  const password = String(data.get("password") || "");
+  const confirm = String(data.get("confirm") || "");
+  const feedback = form.querySelector("[data-feedback]");
+  const submitButton = form.querySelector('[type="submit"]');
+  if (password !== confirm) {
+    form.querySelector("#recovery-confirm").setCustomValidity("Passwords do not match.");
+    form.querySelector("#recovery-confirm").reportValidity();
+    form.querySelector("#recovery-confirm").setCustomValidity("");
+    return;
+  }
+  submitButton.disabled = true;
+  feedback.textContent = "";
+  try {
+    await updateAccountPassword(password);
+    state.passwordRecoveryMode = false;
+    toast("Your password has been updated.", "success");
+    navigate(state.role ? homeRouteForRole(state.role) : "login");
+  } catch (error) {
+    feedback.textContent = authErrorMessage(error);
+    feedback.classList.add("feedback-error");
+  } finally {
+    submitButton.disabled = false;
   }
 }
 
@@ -3205,10 +4311,10 @@ async function handleProfileSave(form) {
     await updateAccountProfile(state.user, profile.fullName);
     await saveStudentProfile(state.user, profile);
     state.profile = profile;
-    toast("Your profile was saved to Firebase.", "success");
+    toast("Your profile was saved to your account.", "success");
     navigate(homeRouteForRole(state.role));
   } catch (error) {
-    feedback.textContent = firebaseMessage(error);
+    feedback.textContent = authErrorMessage(error);
     feedback.classList.add("feedback-error");
   } finally {
     button.disabled = false;
@@ -3338,16 +4444,6 @@ async function handleJobDescriptionSubmit(form) {
   }
 }
 
-function setTheme(theme) {
-  const resolved = theme === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : theme;
-  document.documentElement.dataset.theme = resolved;
-  document.querySelector('meta[name="theme-color"]').content = resolved === "dark" ? "#101820" : "#f5f7fb";
-  localStorage.setItem("careeros-theme", theme);
-  const button = document.querySelector("#theme-toggle");
-  button.setAttribute("aria-label", `Switch to ${resolved === "dark" ? "light" : "dark"} theme`);
-  button.innerHTML = icon(resolved === "dark" ? "sun" : "moon");
-}
-
 async function checkApiHealth() {
   if (!API_BASE_URL) return;
   try {
@@ -3367,11 +4463,16 @@ async function handleGoogleSignIn(button) {
   button.classList.add("is-loading");
   try {
     const result = await signInWithGoogle();
-    await initializeAuthenticatedSession(result.user);
-    if (state.role) navigate(homeRouteForRole(state.role));
-    else toast(state.authError || "Your account could not be verified.", "error");
+    if (result?.redirected) {
+      return;
+    }
+    if (result?.user) {
+      await initializeAuthenticatedSession(result.user);
+      if (state.role) navigate(homeRouteForRole(state.role));
+      else toast(state.authError || "Your account could not be verified.", "error");
+    }
   } catch (error) {
-    toast(firebaseMessage(error), "error");
+    toast(authErrorMessage(error), "error");
   } finally {
     button.disabled = false;
     button.classList.remove("is-loading");
@@ -3396,7 +4497,7 @@ async function handleResumeAction(action, resumeId) {
       link.remove();
       URL.revokeObjectURL(objectUrl);
     } catch (error) {
-      toast(firebaseMessage(error), "error");
+      toast(authErrorMessage(error), "error");
     }
     return;
   }
@@ -3416,6 +4517,84 @@ async function handleResumeAction(action, resumeId) {
   showDialog("Delete this private resume?", "The file and its metadata will be permanently removed from your account.", [
     { label: "Cancel", action: "close" },
     { label: "Delete resume", action: "delete-resume", primary: true }
+  ]);
+}
+
+async function handlePrivateFileUpload(form) {
+  const feedback = form.querySelector("[data-private-file-feedback]");
+  const fileInput = form.querySelector('input[name="file"]');
+  const categoryInput = form.querySelector('select[name="category"]');
+  const titleInput = form.querySelector('input[name="title"]');
+  const file = fileInput?.files?.[0];
+  if (!state.user) {
+    toast("Sign in before uploading files.", "error");
+    return;
+  }
+  if (!file) {
+    if (feedback) {
+      feedback.textContent = "Select a file to upload.";
+      feedback.classList.add("feedback-error");
+    }
+    return;
+  }
+  const user = state.user;
+  const authEpoch = state.authEpoch;
+  state.privateFileUploading = true;
+  if (feedback) {
+    feedback.textContent = "Uploading privately…";
+    feedback.classList.remove("feedback-error");
+  }
+  try {
+    const uploaded = await uploadPrivateFile(user, {
+      file,
+      category: categoryInput?.value || "learning-materials",
+      title: titleInput?.value?.trim() || ""
+    });
+    if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+    state.privateFiles = [uploaded, ...state.privateFiles.filter((item) => (item.file_id || item.id) !== (uploaded.file_id || uploaded.id))];
+    if (uploaded.category === "resumes") {
+      state.resumes = [uploaded, ...state.resumes.filter((item) => item.id !== uploaded.id)];
+    }
+    form.reset();
+    toast("File uploaded privately.", "success");
+    render();
+  } catch (error) {
+    if (feedback) {
+      feedback.textContent = authErrorMessage(error);
+      feedback.classList.add("feedback-error");
+    }
+    toast(authErrorMessage(error), "error");
+  } finally {
+    state.privateFileUploading = false;
+  }
+}
+
+async function handlePrivateFileAction(action, fileId) {
+  const record = state.privateFiles.find((item) => (item.file_id || item.id) === fileId);
+  if (!record) {
+    toast("That file is no longer in your account.", "error");
+    return;
+  }
+  if (action === "download-private-file") {
+    try {
+      const blob = await downloadPrivateFile(state.user, record);
+      const objectUrl = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = objectUrl;
+      link.download = record.originalName || "file";
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (error) {
+      toast(authErrorMessage(error), "error");
+    }
+    return;
+  }
+  state.pendingPrivateFileDelete = fileId;
+  showDialog("Delete this private file?", "The file object and its metadata will be permanently removed from your account.", [
+    { label: "Cancel", action: "close" },
+    { label: "Delete file", action: "delete-private-file", primary: true }
   ]);
 }
 
@@ -3549,7 +4728,7 @@ async function handlePlacementForm(form) {
         await sendPasswordReset(email);
         toast(`Account created for ${created.email}; password reset instructions were sent.`, "success");
       } catch (error) {
-        toast(`Account created, but the password reset email could not be sent: ${firebaseMessage(error)}`, "error");
+        toast(`Account created, but the password reset email could not be sent: ${authErrorMessage(error)}`, "error");
       }
       form.reset();
       return;
@@ -3774,7 +4953,9 @@ document.addEventListener("click", async (event) => {
       await handleGoogleSignIn(actionButton);
       break;
     case "retry-auth":
-      if (state.user) {
+      if (!isSupabaseConfigured()) {
+        await bootstrapSupabaseAuth(true);
+      } else if (state.user) {
         await initializeAuthenticatedSession(state.user);
       } else {
         navigate("login");
@@ -3799,6 +4980,19 @@ document.addEventListener("click", async (event) => {
       state.resumesLoadedFor = null;
       state.resumesError = null;
       render();
+      break;
+    case "retry-private-files":
+      state.privateFilesLoadedFor = null;
+      state.privateFilesError = null;
+      render();
+      break;
+    case "filter-private-files":
+      state.privateFilesCategory = actionButton.dataset.fileCategory || "all";
+      render();
+      break;
+    case "download-private-file":
+    case "delete-private-file":
+      await handlePrivateFileAction(actionButton.dataset.action, actionButton.dataset.fileId);
       break;
     case "retry-interviews":
       state.interviewsLoadedFor = null;
@@ -3857,6 +5051,100 @@ document.addEventListener("click", async (event) => {
     }
     case "select-roadmap":
       state.selectedRoadmapId = actionButton.dataset.roadmapId;
+      state.roadmapTab = "my-roadmaps";
+      render();
+      break;
+    case "resume-roadmap":
+      state.selectedRoadmapId = actionButton.dataset.roadmapId;
+      state.roadmapTab = "my-roadmaps";
+      navigate("roadmap");
+      break;
+    case "switch-roadmap-tab":
+      state.roadmapTab = actionButton.dataset.tab || "explore";
+      render();
+      break;
+    case "filter-roadmap-status":
+      state.roadmapStatusFilter = actionButton.dataset.status || "all";
+      render();
+      break;
+    case "preview-catalog-path":
+      state.previewCatalogPathId = actionButton.dataset.pathId;
+      render();
+      break;
+    case "close-catalog-preview":
+      state.previewCatalogPathId = null;
+      render();
+      break;
+    case "start-catalog-roadmap":
+      await handleStartPredefinedRoadmap(actionButton.dataset.pathId);
+      break;
+    case "archive-roadmap":
+      await handleRoadmapStatusChange(actionButton.dataset.roadmapId, "archived");
+      break;
+    case "reactivate-roadmap":
+      await handleRoadmapStatusChange(actionButton.dataset.roadmapId, "active");
+      break;
+    case "confirm-delete-roadmap":
+      state.pendingRoadmapDelete = actionButton.dataset.roadmapId;
+      showDialog(
+        "Delete this roadmap?",
+        "This roadmap and its tracked task progress will be permanently deleted from your account.",
+        [
+          { label: "Cancel", action: "close" },
+          { label: "Delete roadmap", action: "delete-roadmap", primary: true }
+        ]
+      );
+      break;
+    case "open-course-detail":
+      await openCourseDetail(actionButton.dataset.courseId, actionButton.dataset.returnRoute || null);
+      break;
+    case "close-course-detail":
+      state.selectedCourseId = null;
+      state.selectedCourseDetail = null;
+      state.courseReturnRoute = null;
+      render();
+      break;
+    case "back-to-roadmap-from-course":
+      state.courseReturnRoute = null;
+      state.roadmapTab = state.selectedRoadmapId ? "my-roadmaps" : "explore";
+      navigate("roadmap");
+      break;
+    case "open-roadmap-path-from-course":
+      state.roadmapTab = "explore";
+      state.previewCatalogPathId = actionButton.dataset.pathId;
+      navigate("roadmap");
+      break;
+    case "toggle-save-course":
+      await handleCourseSaveToggle(actionButton.dataset.courseId, actionButton.dataset.saved === "true");
+      break;
+    case "set-course-progress":
+      await handleCourseProgressAction(actionButton.dataset.courseId, actionButton.dataset.status);
+      break;
+    case "filter-courses-state":
+      state.coursesFilters.state = actionButton.dataset.state || "all";
+      render();
+      break;
+    case "reset-course-filters":
+      state.coursesFilters = { q: "", category: "all", difficulty: "all", pricing: "all", provider: "all", state: "all" };
+      render();
+      break;
+    case "reset-roadmap-filters":
+      state.roadmapCatalogFilters = { q: "", category: "all", difficulty: "all", technology: "all" };
+      render();
+      break;
+    case "retry-courses":
+      state.coursesLoadedFor = null;
+      state.coursesError = null;
+      render();
+      break;
+    case "retry-roadmap-catalog":
+      state.roadmapCatalogLoadedFor = null;
+      state.roadmapCatalogError = null;
+      render();
+      break;
+    case "retry-my-learning":
+      state.myLearningLoadedFor = null;
+      state.myLearningError = null;
       render();
       break;
     case "toggle-roadmap-item":
@@ -3877,9 +5165,9 @@ document.addEventListener("click", async (event) => {
       if (!emailInput.reportValidity()) return;
       try {
         await sendPasswordReset(emailInput.value.trim());
-        toast("If the account exists, Firebase will send password reset instructions.", "success");
+        toast("If the account exists, Supabase will send password reset instructions.", "success");
       } catch (error) {
-        toast(firebaseMessage(error), "error");
+        toast(authErrorMessage(error), "error");
       }
       break;
     }
@@ -3913,6 +5201,45 @@ document.addEventListener("change", (event) => {
     state.roadmapCareer = event.target.value;
     return;
   }
+  if (event.target.id === "roadmap-target-job") {
+    state.roadmapTargetJob = event.target.value;
+    return;
+  }
+  if (event.target.id === "roadmap-catalog-category") {
+    state.roadmapCatalogFilters.category = event.target.value;
+    render();
+    return;
+  }
+  if (event.target.id === "roadmap-catalog-difficulty") {
+    state.roadmapCatalogFilters.difficulty = event.target.value;
+    render();
+    return;
+  }
+  if (event.target.id === "roadmap-catalog-technology") {
+    state.roadmapCatalogFilters.technology = event.target.value;
+    render();
+    return;
+  }
+  if (event.target.id === "courses-category-filter") {
+    state.coursesFilters.category = event.target.value;
+    render();
+    return;
+  }
+  if (event.target.id === "courses-difficulty-filter") {
+    state.coursesFilters.difficulty = event.target.value;
+    render();
+    return;
+  }
+  if (event.target.id === "courses-pricing-filter") {
+    state.coursesFilters.pricing = event.target.value;
+    render();
+    return;
+  }
+  if (event.target.id === "courses-provider-filter") {
+    state.coursesFilters.provider = event.target.value;
+    render();
+    return;
+  }
   if (event.target.id === "skill-gap-career") {
     state.skillGapCareer = event.target.value;
     state.roadmapCareer = event.target.value;
@@ -3936,6 +5263,28 @@ document.addEventListener("change", (event) => {
 });
 
 document.addEventListener("input", (event) => {
+  if (event.target.id === "roadmap-catalog-search") {
+    const pos = event.target.selectionStart;
+    state.roadmapCatalogFilters.q = event.target.value;
+    render();
+    const nextInput = document.querySelector("#roadmap-catalog-search");
+    if (nextInput) {
+      nextInput.focus();
+      if (typeof pos === "number") nextInput.setSelectionRange(pos, pos);
+    }
+    return;
+  }
+  if (event.target.id === "courses-search-input") {
+    const pos = event.target.selectionStart;
+    state.coursesFilters.q = event.target.value;
+    render();
+    const nextInput = document.querySelector("#courses-search-input");
+    if (nextInput) {
+      nextInput.focus();
+      if (typeof pos === "number") nextInput.setSelectionRange(pos, pos);
+    }
+    return;
+  }
   if (event.target.id === "skill-gap-current") {
     state.currentSkillsText = event.target.value;
     state.skillGapResult = null;
@@ -3950,6 +5299,12 @@ document.addEventListener("input", (event) => {
   }
   if (event.target.id === "roadmap-current-skills") {
     state.currentSkillsText = event.target.value;
+  } else if (event.target.id === "roadmap-education") {
+    state.roadmapEducation = event.target.value;
+  } else if (event.target.id === "roadmap-experience") {
+    state.roadmapExperience = event.target.value;
+  } else if (event.target.id === "roadmap-interests") {
+    state.roadmapInterests = event.target.value;
   } else if (event.target.id === "roadmap-focus") {
     state.roadmapFocusNotes = event.target.value;
   } else if (event.target.id === "roadmap-study-hours") {
@@ -3980,6 +5335,11 @@ document.addEventListener("submit", async (event) => {
     await handleAuthSubmit(form);
     return;
   }
+  if (form.id === "password-recovery-form") {
+    event.preventDefault();
+    await handlePasswordRecoverySubmit(form);
+    return;
+  }
   if (form.matches("[data-profile-form]")) {
     event.preventDefault();
     await handleProfileSave(form);
@@ -3988,6 +5348,11 @@ document.addEventListener("submit", async (event) => {
   if (form.matches("[data-resume-form]")) {
     event.preventDefault();
     await handleResumeUpload(form);
+    return;
+  }
+  if (form.matches("[data-private-file-form]")) {
+    event.preventDefault();
+    await handlePrivateFileUpload(form);
     return;
   }
   if (form.matches("[data-job-description-form]")) {
@@ -4051,10 +5416,6 @@ document.querySelector("#sidebar-scrim").addEventListener("click", () => {
   closeMobileNavigation();
 });
 
-document.querySelector("#theme-toggle").addEventListener("click", () => {
-  setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark");
-});
-
 dialog.addEventListener("click", async (event) => {
   if (event.target === dialog) dialog.close();
   const action = event.target.closest("[data-dialog-action]")?.dataset.dialogAction;
@@ -4066,7 +5427,7 @@ dialog.addEventListener("click", async (event) => {
       toast("You have signed out.", "success");
       navigate("login");
     } catch (error) {
-      toast(firebaseMessage(error), "error");
+      toast(authErrorMessage(error), "error");
     }
   }
   if (action === "delete-resume" && state.pendingResumeDelete) {
@@ -4078,6 +5439,7 @@ dialog.addEventListener("click", async (event) => {
       await deleteResumeFromApi(state.user, resumeId);
       if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
       state.resumes = state.resumes.filter((resume) => resume.id !== resumeId);
+      state.privateFiles = state.privateFiles.filter((file) => (file.file_id || file.id) !== resumeId);
       if (state.resumeAnalysis?.resume_id === resumeId) state.resumeAnalysis = null;
       state.resumeAnalysisError = null;
       state.pendingResumeDelete = null;
@@ -4085,7 +5447,26 @@ dialog.addEventListener("click", async (event) => {
       render();
       toast("The private resume was deleted.", "success");
     } catch (error) {
-      toast(firebaseMessage(error), "error");
+      toast(authErrorMessage(error), "error");
+    }
+  }
+  if (action === "delete-private-file" && state.pendingPrivateFileDelete) {
+    try {
+      const fileId = state.pendingPrivateFileDelete;
+      const user = state.user;
+      const authEpoch = state.authEpoch;
+      if (!user) throw new Error("Sign in before deleting a file.");
+      await deletePrivateFile(user, fileId);
+      if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+      state.privateFiles = state.privateFiles.filter((item) => (item.file_id || item.id) !== fileId);
+      state.resumes = state.resumes.filter((resume) => resume.id !== fileId);
+      if (state.resumeAnalysis?.resume_id === fileId) state.resumeAnalysis = null;
+      state.pendingPrivateFileDelete = null;
+      dialog.close();
+      render();
+      toast("The private file was deleted.", "success");
+    } catch (error) {
+      toast(authErrorMessage(error), "error");
     }
   }
   if (action === "delete-job-description" && state.pendingJobDescriptionDelete) {
@@ -4107,7 +5488,7 @@ dialog.addEventListener("click", async (event) => {
       render();
       toast("The saved job-description analysis was deleted.", "success");
     } catch (error) {
-      toast(firebaseMessage(error), "error");
+      toast(authErrorMessage(error), "error");
     }
   }
   if (action === "delete-interview" && state.pendingInterviewDelete) {
@@ -4143,13 +5524,35 @@ dialog.addEventListener("click", async (event) => {
       render();
       toast("The private interview session was deleted.", "success");
     } catch (error) {
-      toast(firebaseMessage(error), "error");
+      toast(authErrorMessage(error), "error");
+    }
+  }
+  if (action === "delete-roadmap" && state.pendingRoadmapDelete) {
+    try {
+      const roadmapId = state.pendingRoadmapDelete;
+      const user = state.user;
+      const authEpoch = state.authEpoch;
+      if (!user || state.role !== "student") {
+        throw new Error("Sign in as a student before deleting a roadmap.");
+      }
+      await deleteRoadmap(user, roadmapId);
+      if (state.user?.uid !== user.uid || state.authEpoch !== authEpoch) return;
+      state.roadmaps = state.roadmaps.filter((item) => item.roadmap_id !== roadmapId);
+      if (state.selectedRoadmapId === roadmapId) {
+        state.selectedRoadmapId = state.roadmaps[0]?.roadmap_id || null;
+      }
+      state.pendingRoadmapDelete = null;
+      state.myLearningLoadedFor = null;
+      dialog.close();
+      render();
+      toast("Roadmap deleted.", "success");
+    } catch (error) {
+      toast(authErrorMessage(error), "error");
     }
   }
 });
 
 document.addEventListener("change", (event) => {
-  if (event.target.id === "theme-select") setTheme(event.target.value);
   if (event.target.id === "interview-category") {
     state.interviewCategory = event.target.value;
   } else if (event.target.id === "interview-difficulty") {
@@ -4165,7 +5568,7 @@ window.addEventListener("popstate", () => {
   render();
 });
 
-async function registerAndroidBackButton() {
+async function registerAndroidIntegrations() {
   if (!IS_ANDROID_APP) return;
   try {
     const { App } = await import("@capacitor/app");
@@ -4186,22 +5589,68 @@ async function registerAndroidBackButton() {
         console.error("Could not exit the Android app:", error);
       });
     });
+
+    await App.addListener("appUrlOpen", async ({ url }) => {
+      const configuredRedirect = getPublicAuthSettings()?.androidRedirectUrl || "";
+      const isAuthCallback = Boolean(
+        url && (
+          url.startsWith("com.careeros.aicareerroadmap://auth") ||
+          url.startsWith("com.careeros.aicareerroadmap://login-callback") ||
+          (configuredRedirect && url.startsWith(configuredRedirect.split("?")[0]))
+        )
+      );
+      if (!isAuthCallback) return;
+      try {
+        const { Browser } = await import("@capacitor/browser");
+        await Browser.close().catch(() => {});
+        const user = await handleSupabaseAuthCallbackUrl(url);
+        if (user) {
+          await initializeAuthenticatedSession(user);
+          if (state.role) navigate(homeRouteForRole(state.role));
+        }
+      } catch (error) {
+        toast(authErrorMessage(error), "error");
+      }
+    });
   } catch (error) {
-    console.error("Could not register the Android back-button handler:", error);
+    console.error("Could not register Android Capacitor handlers:", error);
   }
 }
 
-const savedTheme = localStorage.getItem("careeros-theme") || "system";
-setTheme(savedTheme);
+let authListenerAttached = false;
+
+async function bootstrapSupabaseAuth(isRetry = false) {
+  state.authReady = false;
+  state.authError = null;
+  render();
+  const client = isRetry ? await retrySupabaseInit() : await initSupabase();
+  if (!client) {
+    const initErr = getSupabaseInitializationError();
+    state.authReady = true;
+    state.authError = initErr
+      ? `Supabase could not initialize (${initErr.message || "check server settings and network"}).`
+      : null;
+    render();
+    return;
+  }
+  if (!authListenerAttached) {
+    authListenerAttached = true;
+    listenToAuth(handleAuthStateChange, () => {
+      state.passwordRecoveryMode = true;
+      state.route = "login";
+      render();
+    });
+  } else {
+    state.authReady = true;
+    render();
+  }
+}
+
+document.documentElement.dataset.theme = "light";
+localStorage.removeItem("careeros-theme");
 const initialRoute = location.hash.slice(1);
 state.route = pages[initialRoute] ? initialRoute : "dashboard";
-if (!isFirebaseConfigured || !auth) {
-  state.authReady = true;
-  state.authError = firebaseInitializationError
-    ? "Firebase could not initialize. Check the Firebase Web App settings and network."
-    : null;
-}
 render();
-if (auth) listenToAuth(handleAuthStateChange);
-void registerAndroidBackButton();
+void bootstrapSupabaseAuth(false);
+void registerAndroidIntegrations();
 checkApiHealth().then(updateConnectionStatus);

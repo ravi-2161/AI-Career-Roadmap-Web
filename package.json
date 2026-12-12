@@ -1,28 +1,29 @@
 {
-  "name": "ai-career-roadmap-generator",
+  "name": "careergo",
   "private": true,
   "version": "0.1.0",
   "description": "Capacitor tooling for the vanilla JavaScript web application",
   "scripts": {
     "dev": "node server.js",
     "start": "node server.js",
-    "build": "node --check server.js && node --check server/firebase-auth.js && node --check server/career-data.js && node --check server/api-router.js",
-    "lint": "node --check server.js && node --check server/firebase-auth.js && node --check server/career-data.js && node --check server/api-router.js && node --check frontend/js/config.js && node --check frontend/js/app.js && node --check frontend/js/services/firestore-service.js && node --check frontend/js/services/storage-service.js",
+    "build": "node --check server.js && node --check server/supabase-client.js && node --check server/supabase-auth.js && node --check server/supabase-store.js && node --check server/supabase-storage.js && node --check server/learning-catalog.js && node --check server/gemini-service.js && node --check server/career-data.js && node --check server/api-router.js && node --check scripts/migrate-firebase-to-supabase.js",
+    "lint": "node --check server.js && node --check server/supabase-client.js && node --check server/supabase-auth.js && node --check server/supabase-store.js && node --check server/supabase-storage.js && node --check server/learning-catalog.js && node --check server/gemini-service.js && node --check server/career-data.js && node --check server/api-router.js && node --check frontend/js/config.js && node --check frontend/js/supabase-config.js && node --check frontend/js/supabase.js && node --check frontend/js/app.js && node --check frontend/js/services/auth-service.js && node --check frontend/js/services/profile-service.js && node --check frontend/js/services/api-service.js && node --check frontend/js/services/roadmap-service.js && node --check frontend/js/services/course-service.js && node --check frontend/js/services/storage-service.js && node --check frontend/js/services/placement-service.js && node --check scripts/migrate-firebase-to-supabase.js",
     "android:add": "cap add android",
     "android:sync": "cap sync android",
     "android:open": "cap open android"
   },
   "dependencies": {
-    "@capacitor-firebase/authentication": "^7.5.0",
     "@capacitor/android": "^7.0.0",
     "@capacitor/app": "^7.0.0",
+    "@capacitor/browser": "^9.0.2",
     "@capacitor/core": "^7.0.0",
+    "@google/genai": "^3.9.0",
+    "@supabase/supabase-js": "^2.120.0",
     "express": "^5.3.0",
     "multer": "^2.5.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.0.0",
-    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "eslint": "^10.16.0"
   }
 }
